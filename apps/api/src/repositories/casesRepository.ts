@@ -73,20 +73,28 @@ export async function findCaseById(id: string): Promise<CaseRecord | null> {
   return result.rows[0] ? mapCase(result.rows[0]) : null;
 }
 
-export async function findCaseDetailById(id: string): Promise<CaseDetail | null> {
-  const item = await findCaseById(id);
+export async function findCaseByIdIncludingExcluded(id: string): Promise<CaseRecord | null> {
+  const result = await pool.query('SELECT * FROM cases WHERE id = $1', [id]);
+  return result.rows[0] ? mapCase(result.rows[0]) : null;
+}
+
+export async function findCaseDetailById(id: string, options: {includeExcluded?: boolean} = {}): Promise<CaseDetail | null> {
+  const item = options.includeExcluded ? await findCaseByIdIncludingExcluded(id) : await findCaseById(id);
   if (!item) {
     return null;
   }
 
+  const messageVisibilityClause = options.includeExcluded ? '' : 'AND excluded_at IS NULL';
+  const extractionVisibilityClause = options.includeExcluded ? '' : 'AND messages.excluded_at IS NULL';
+
   const [messagesResult, alertsResult, aiExtractionsResult, businessProfile, businessRiskScore] = await Promise.all([
-    pool.query('SELECT * FROM messages WHERE case_id = $1 AND excluded_at IS NULL ORDER BY timestamp DESC, created_at DESC', [id]),
+    pool.query(`SELECT * FROM messages WHERE case_id = $1 ${messageVisibilityClause} ORDER BY timestamp DESC, created_at DESC`, [id]),
     pool.query('SELECT * FROM alerts WHERE case_id = $1 ORDER BY created_at DESC', [id]),
     pool.query(
       `SELECT ai_extractions.*
        FROM ai_extractions
        INNER JOIN messages ON messages.id = ai_extractions.message_id
-       WHERE messages.case_id = $1 AND messages.excluded_at IS NULL
+       WHERE messages.case_id = $1 ${extractionVisibilityClause}
        ORDER BY ai_extractions.created_at DESC`,
       [id],
     ),
@@ -105,6 +113,97 @@ export async function findCaseDetailById(id: string): Promise<CaseDetail | null>
     businessRiskScore,
     similarCases,
   };
+}
+
+export async function markCaseAsNonCase(caseId: string, reason: string) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const current = await client.query('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
+    const row = current.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    if (row.excluded_at && row.exclusion_source !== 'manual_non_case') {
+      throw new Error('Case is already hidden by another source and was not changed.');
+    }
+
+    await client.query(
+      `UPDATE messages
+       SET excluded_at = COALESCE(excluded_at, now()),
+           excluded_reason = CASE WHEN excluded_at IS NULL OR exclusion_source = 'manual_non_case' THEN $2 ELSE excluded_reason END,
+           exclusion_source = CASE WHEN excluded_at IS NULL OR exclusion_source = 'manual_non_case' THEN 'manual_non_case' ELSE exclusion_source END
+       WHERE case_id = $1`,
+      [caseId, reason],
+    );
+
+    const caseResult = await client.query(
+      `UPDATE cases
+       SET excluded_at = COALESCE(excluded_at, now()),
+           excluded_reason = $2,
+           exclusion_source = 'manual_non_case',
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [caseId, reason],
+    );
+    await client.query('COMMIT');
+    return mapCase(caseResult.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function restoreNonCaseCase(caseId: string) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const current = await client.query('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
+    const row = current.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    if (!row.excluded_at) {
+      await client.query('COMMIT');
+      return mapCase(row);
+    }
+    if (row.exclusion_source !== 'manual_non_case') {
+      throw new Error('Case is hidden by another source and was not restored.');
+    }
+
+    await client.query(
+      `UPDATE messages
+       SET excluded_at = NULL,
+           excluded_reason = NULL,
+           exclusion_source = NULL
+       WHERE case_id = $1
+         AND exclusion_source = 'manual_non_case'`,
+      [caseId],
+    );
+
+    const caseResult = await client.query(
+      `UPDATE cases
+       SET excluded_at = NULL,
+           excluded_reason = NULL,
+           exclusion_source = NULL,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [caseId],
+    );
+    await client.query('COMMIT');
+    return mapCase(caseResult.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function createCaseFromExtraction(input: {customer: Customer; platform: Platform; extraction: AiExtraction}): Promise<CaseRecord> {

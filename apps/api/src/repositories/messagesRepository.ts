@@ -49,8 +49,8 @@ export async function findMessageByDemoMessageId(demoMessageId: string): Promise
   return result.rows[0] ? mapMessage(result.rows[0]) : null;
 }
 
-export async function findMessagesByThreadId(threadId: string): Promise<MessageEvent[]> {
-  const result = await pool.query('SELECT * FROM messages WHERE thread_id = $1 AND excluded_at IS NULL ORDER BY timestamp ASC, created_at ASC', [threadId]);
+export async function findMessagesByThreadId(threadId: string, options: {includeExcluded?: boolean} = {}): Promise<MessageEvent[]> {
+  const result = await pool.query(`SELECT * FROM messages WHERE thread_id = $1 ${options.includeExcluded ? '' : 'AND excluded_at IS NULL'} ORDER BY timestamp ASC, created_at ASC`, [threadId]);
   return result.rows.map(mapMessage);
 }
 
@@ -62,6 +62,20 @@ export async function findLatestCaseIdByThreadId(threadId: string): Promise<stri
      WHERE messages.thread_id = $1
        AND messages.excluded_at IS NULL
        AND cases.excluded_at IS NULL
+     ORDER BY messages.timestamp DESC, messages.created_at DESC
+     LIMIT 1`,
+    [threadId],
+  );
+  return result.rows[0]?.case_id ? String(result.rows[0].case_id) : null;
+}
+
+export async function findManualNonCaseCaseIdByThreadId(threadId: string): Promise<string | null> {
+  const result = await pool.query(
+    `SELECT messages.case_id
+     FROM messages
+     INNER JOIN cases ON cases.id = messages.case_id
+     WHERE messages.thread_id = $1
+       AND cases.exclusion_source = 'manual_non_case'
      ORDER BY messages.timestamp DESC, messages.created_at DESC
      LIMIT 1`,
     [threadId],
@@ -88,6 +102,19 @@ export async function createMessage(input: {platform: Platform; senderId: string
   );
 
   return mapMessage(result.rows[0]);
+}
+
+export async function markMessageAsManualNonCase(messageId: string, reason: string): Promise<MessageEvent | null> {
+  const result = await pool.query(
+    `UPDATE messages
+     SET excluded_at = COALESCE(excluded_at, now()),
+         excluded_reason = $2,
+         exclusion_source = 'manual_non_case'
+     WHERE id = $1
+     RETURNING *`,
+    [messageId, reason],
+  );
+  return result.rows[0] ? mapMessage(result.rows[0]) : null;
 }
 
 export async function attachMessageToCase(messageId: string, caseId: string): Promise<MessageEvent> {

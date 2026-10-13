@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import type {CaseDetail, CaseRecord, CaseStatus} from '@casebee/shared';
-import {enrichBusinessRisk, getCaseDetail, getCases, resolveAlert, updateCase, updateCaseStatus} from '../services/api';
+import {enrichBusinessRisk, getCaseDetail, getCases, markCaseNonCase, resolveAlert, updateCase, updateCaseStatus} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
 
@@ -91,6 +91,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
   const [saveMessage, setSaveMessage] = useState('');
   const [businessRiskMessage, setBusinessRiskMessage] = useState('');
   const [alertMessage, setAlertMessage] = useState('');
+  const [caseActionMessage, setCaseActionMessage] = useState('');
   const [resolvingAlertId, setResolvingAlertId] = useState<string | null>(null);
   const [isSavingCase, setIsSavingCase] = useState(false);
   const [isEnrichingBusinessRisk, setIsEnrichingBusinessRisk] = useState(false);
@@ -128,6 +129,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
     setSaveMessage('');
     setBusinessRiskMessage('');
     setAlertMessage('');
+    setCaseActionMessage('');
     setResolvingAlertId(null);
     setIsSavingCase(false);
     setIsEnrichingBusinessRisk(false);
@@ -262,6 +264,28 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
     }
   };
 
+  const handleMarkCaseNonCase = async (caseId: string) => {
+    setCaseActionMessage('讀取案件關聯郵件中...');
+    try {
+      const detail = caseDetail?.case.id === caseId ? caseDetail : await getCaseDetail(caseId);
+      const messageCount = detail.messages.length;
+      const confirmed = window.confirm(`確認將案件移至非商業信件？\n\nCase ID: ${detail.case.code}\n案件名稱: ${displayText(detail.case.customerName, '未命名案件')}\n關聯郵件數量: ${messageCount}\n\n影響：案件會從 Kanban 隱藏，關聯郵件會移至非商業信件區；不會刪除 Case、Message、Extraction，也不會建立寄件者封鎖規則。`);
+      if (!confirmed) {
+        setCaseActionMessage('已取消歸類操作。');
+        return;
+      }
+
+      setCaseActionMessage('移至非商業信件中...');
+      await markCaseNonCase(caseId, '使用者手動歸類為非商業信件');
+      setCases((current) => current.filter((item) => item.id !== caseId));
+      setSelectedCaseId(null);
+      setCaseDetail(null);
+      setStatusMessage('已移至非商業信件。');
+    } catch (error) {
+      setCaseActionMessage(error instanceof Error ? error.message : '移至非商業信件失敗。');
+    }
+  };
+
   return (
     <div className="page-stack">
       <header className="page-header">
@@ -290,12 +314,10 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
               <span>{columnCases.length}</span>
             </div>
             {columnCases.map((item) => (
-              <button
+              <article
                 key={item.id}
                 className={`case-card ${draggingCaseId === item.id ? 'case-card--dragging' : ''}`}
                 draggable
-                type="button"
-                onClick={() => setSelectedCaseId(item.id)}
                 onDragStart={() => setDraggingCaseId(item.id)}
                 onDragEnd={() => setDraggingCaseId(null)}
               >
@@ -313,7 +335,11 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                   <small>{item.code}・{item.status}</small>
                   {item.missingFields.length > 0 ? <span>缺 {item.missingFields.length} 項</span> : <span>資料完整</span>}
                 </div>
-              </button>
+                <div className="detail-action-row">
+                  <button type="button" onClick={() => setSelectedCaseId(item.id)}>檢視案件</button>
+                  <button type="button" onClick={() => void handleMarkCaseNonCase(item.id)}>移至非商業信件</button>
+                </div>
+              </article>
             ))}
             {columnCases.length === 0 ? <p className="kanban-empty">目前沒有案件</p> : null}
           </article>
@@ -349,8 +375,11 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                   <p style={{whiteSpace: 'pre-line'}}>{displayText(caseDetail.case.summary, '尚無摘要', {preserveLines: true})}</p>
                   <div className="detail-action-row">
                     <button type="button" onClick={() => onNavigate('messages', {messageId: caseDetail.messages[0]?.id})}>回看來源訊息</button>
+                    <button type="button" onClick={() => onNavigate('messages', {messageId: caseDetail.messages[0]?.id})}>檢視關聯郵件</button>
                     <button type="button" onClick={() => onNavigate('customers', {customerId: caseDetail.case.customerId})}>查看客戶資料</button>
+                    <button type="button" onClick={() => void handleMarkCaseNonCase(caseDetail.case.id)}>移至非商業信件</button>
                   </div>
+                  {caseActionMessage ? <p>{caseActionMessage}</p> : null}
                 </section>
 
                 <section className="detail-section">

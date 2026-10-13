@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import type {AiReviewDetail, AiReviewItem, BusinessProfile, BusinessRiskScore, CaseDetail, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
-import {enrichBusinessRisk, excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, pollGmail, reanalyzeMessage, resolveReview, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
+import {enrichBusinessRisk, excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 
@@ -98,6 +98,7 @@ const exclusionReasons = [
 const exclusionSourceLabels: Record<string, string> = {
   manual_message: '單封排除',
   manual_case: '案件手動排除',
+  manual_non_case: '手動歸類非商業',
   sender_rule: '寄件者規則',
   system_auto_case: '系統自動隱藏',
   legacy: '舊版紀錄',
@@ -199,6 +200,8 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
   const selectedMessage = filteredMessages.find((message) => message.id === selectedMessageId) ?? filteredMessages[0] ?? messages[0];
   const gmailMessages = messages.filter((message) => message.platform === 'Gmail');
   const selectedMessageIsGmail = selectedMessage?.platform === 'Gmail';
+  const manuallyClassifiedNonCaseMessages = excludedMessages.filter((message) => message.exclusionSource === 'manual_non_case');
+  const otherExcludedMessages = excludedMessages.filter((message) => message.exclusionSource !== 'manual_non_case');
   const selectedMailContent = selectedMessage ? splitMailSubject(selectedMessage.text) : {subject: '', body: ''};
   const visibleExtraction = lastResult?.extraction ?? selectedCaseDetail?.aiExtractions[0] ?? null;
   const visibleCase = lastResult?.case ?? selectedCaseDetail?.case ?? null;
@@ -388,6 +391,34 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
     }
   };
 
+  const handleRestoreNonCase = async (caseId: string) => {
+    try {
+      setRestoreStatus('恢復手動歸類案件中...');
+      const result = await restoreCase(caseId);
+      await refreshMessageLists();
+      const restoredMessageId = result.caseDetail?.messages[0]?.id;
+      if (restoredMessageId) {
+        setSelectedMessageId(restoredMessageId);
+      }
+      setRestoreStatus('已恢復案件與手動歸類的關聯郵件；未建立新案件。');
+    } catch (error) {
+      setRestoreStatus(error instanceof Error ? error.message : '恢復手動歸類案件失敗。');
+    }
+  };
+
+  const handleViewExcludedCase = async (caseId: string) => {
+    try {
+      setRestoreStatus('讀取非商業案件關聯郵件中...');
+      const detail = await getCaseDetail(caseId, {includeExcluded: true});
+      setLastResult(null);
+      setSelectedCaseDetail(detail);
+      setSelectedMessageId(detail.messages[0]?.id ?? null);
+      setRestoreStatus('已載入非商業案件與關聯郵件。');
+    } catch (error) {
+      setRestoreStatus(error instanceof Error ? error.message : '讀取非商業案件失敗。');
+    }
+  };
+
   const handleImportSkippedGmail = async (skippedId: string) => {
     try {
       setSkippedGmailStatus('重新匯入 Gmail 略過郵件中...');
@@ -566,10 +597,11 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
             </section>
           ) : null}
 
-          <details className="message-action-box">
-            <summary>已排除郵件 {excludedMessages.length}</summary>
+          <details className="message-action-box" open>
+            <summary>非商業信件 {manuallyClassifiedNonCaseMessages.length + skippedGmailMessages.length}</summary>
             {restoreStatus ? <p className="import-form__status">{restoreStatus}</p> : null}
-            {excludedMessages.length > 0 ? excludedMessages.map((message) => (
+            <p>包含已匯入後手動歸類的訊息，以及 Gmail 同步時自動略過且尚未匯入的郵件。</p>
+            {manuallyClassifiedNonCaseMessages.length > 0 ? manuallyClassifiedNonCaseMessages.map((message) => (
               <article key={message.id} className="message-thread-card">
                 <div className="message-thread-card__top">
                   <span>{message.platform}</span>
@@ -578,12 +610,14 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                 <strong>{displayText(message.senderName, '未命名')}</strong>
                 <p>{displayText(splitMailSubject(message.text).subject || message.text, '無主旨')}</p>
                 <small>{exclusionSourceLabels[message.exclusionSource ?? 'legacy'] ?? message.exclusionSource ?? '舊版紀錄'}・{displayText(message.excludedReason, '未記錄原因')}</small>
-                <button type="button" onClick={() => void handleRestoreExcludedMessage(message.id)}>恢復郵件</button>
+                <small>已匯入 Message・Case ID {message.caseId ?? '無'}</small>
+                <div className="detail-action-row">
+                  {message.caseId ? <button type="button" onClick={() => void handleRestoreNonCase(message.caseId!)}>恢復案件</button> : <button type="button" onClick={() => void handleRestoreExcludedMessage(message.id)}>恢復郵件</button>}
+                  {message.caseId ? <button type="button" onClick={() => void handleViewExcludedCase(message.caseId!)}>檢視關聯郵件</button> : null}
+                </div>
               </article>
-            )) : <p>目前沒有已排除郵件。</p>}
-          </details>
-          <details className="message-action-box">
-            <summary>Gmail 自動略過 {skippedGmailMessages.length}</summary>
+            )) : <p>目前沒有手動歸類的非商業案件。</p>}
+            <h3>Gmail 自動略過</h3>
             {skippedGmailStatus ? <p className="import-form__status">{skippedGmailStatus}</p> : null}
             {skippedGmailMessages.length > 0 ? skippedGmailMessages.map((item) => (
               <article key={item.id} className="message-thread-card">
@@ -598,6 +632,21 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                 <button type="button" onClick={() => void handleImportSkippedGmail(item.id)}>重新匯入</button>
               </article>
             )) : <p>目前沒有待處理的 Gmail 自動略過紀錄。</p>}
+          </details>
+          <details className="message-action-box">
+            <summary>其他已排除郵件 {otherExcludedMessages.length}</summary>
+            {otherExcludedMessages.length > 0 ? otherExcludedMessages.map((message) => (
+              <article key={message.id} className="message-thread-card">
+                <div className="message-thread-card__top">
+                  <span>{message.platform}</span>
+                  <small>{new Date(message.timestamp).toLocaleString('zh-TW', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})}</small>
+                </div>
+                <strong>{displayText(message.senderName, '未命名')}</strong>
+                <p>{displayText(splitMailSubject(message.text).subject || message.text, '無主旨')}</p>
+                <small>{exclusionSourceLabels[message.exclusionSource ?? 'legacy'] ?? message.exclusionSource ?? '舊版紀錄'}・{displayText(message.excludedReason, '未記錄原因')}</small>
+                <button type="button" onClick={() => void handleRestoreExcludedMessage(message.id)}>恢復郵件</button>
+              </article>
+            )) : <p>目前沒有其他已排除郵件。</p>}
           </details>
         </aside>
 
@@ -616,8 +665,9 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                   <span className={`risk-badge risk-badge--${visibleCase.riskLevel}`}>{visibleCase.riskLevel}</span>
                   <div>
                     <strong>{displayText(visibleCase.title, '未命名案件')}</strong>
-                    <p>{visibleCase.code}｜{visibleCase.status}</p>
+                    <p>{visibleCase.code}｜{visibleCase.status}{visibleCase.excludedAt ? `｜${exclusionSourceLabels[visibleCase.exclusionSource ?? 'legacy'] ?? visibleCase.exclusionSource ?? '已排除'}` : ''}</p>
                   </div>
+                  {visibleCase.exclusionSource === 'manual_non_case' ? <button type="button" onClick={() => void handleRestoreNonCase(visibleCase.id)}>恢復案件</button> : null}
                 </section>
               ) : null}
               <div className="entity-grid">

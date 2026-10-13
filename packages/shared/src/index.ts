@@ -134,7 +134,7 @@ export function normalizeMissingFields(fields: string[]): string[] {
 export type ReplyStatus = 'pending_reply' | 'replied' | 'no_reply_needed';
 export type ReplyStatusSource = 'system' | 'user';
 export type NextActionSource = 'extracted' | 'inferred' | 'user_confirmed';
-export type ExclusionSource = 'manual_message' | 'manual_case' | 'sender_rule' | 'system_auto_case' | 'legacy';
+export type ExclusionSource = 'manual_message' | 'manual_case' | 'manual_non_case' | 'sender_rule' | 'system_auto_case' | 'legacy';
 
 export interface Customer {
   id: string;

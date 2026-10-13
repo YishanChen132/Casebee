@@ -2,9 +2,9 @@ import type {AiExtraction, Alert, CaseRecord, MessageEvent, Platform, ThreadAwar
 import {createAiExtraction} from '../repositories/aiExtractionsRepository.js';
 import {createAlert} from '../repositories/alertsRepository.js';
 import {createReviewItems} from '../repositories/aiReviewRepository.js';
-import {createCaseFromExtraction, findCaseById, updateCaseFromThreadExtraction} from '../repositories/casesRepository.js';
+import {createCaseFromExtraction, findCaseById, findCaseByIdIncludingExcluded, updateCaseFromThreadExtraction} from '../repositories/casesRepository.js';
 import {findOrCreateCustomer} from '../repositories/customersRepository.js';
-import {attachMessageToCase, createMessage, findLatestCaseIdByThreadId, findMessagesByThreadId, setSystemPendingReplyIfUnset} from '../repositories/messagesRepository.js';
+import {attachMessageToCase, createMessage, findLatestCaseIdByThreadId, findManualNonCaseCaseIdByThreadId, findMessagesByThreadId, markMessageAsManualNonCase, setSystemPendingReplyIfUnset} from '../repositories/messagesRepository.js';
 import {findSimilarCases} from './ragService.js';
 import {runRules} from './ruleEngine.js';
 import {analyzeThreadAwareMessage} from './threadContextService.js';
@@ -32,6 +32,38 @@ function caseSafeExtraction(extraction: AiExtraction, existingCase: CaseRecord |
 }
 
 export async function importMessage(input: {platform: Platform; senderId?: string; senderName: string; text: string; timestamp?: string; threadId?: string; rawPayload?: unknown}) {
+  const manualNonCaseId = input.threadId ? await findManualNonCaseCaseIdByThreadId(input.threadId) : null;
+  if (manualNonCaseId) {
+    const [existingCase, threadMessages] = await Promise.all([
+      findCaseByIdIncludingExcluded(manualNonCaseId),
+      input.threadId ? findMessagesByThreadId(input.threadId, {includeExcluded: true}) : Promise.resolve([]),
+    ]);
+    if (!existingCase) {
+      throw new Error('Manual non-case thread case was not found');
+    }
+    const rawPayload = input.rawPayload && typeof input.rawPayload === 'object' && !Array.isArray(input.rawPayload) ? input.rawPayload as Record<string, unknown> : {};
+    const message = await createMessage({
+      platform: input.platform,
+      senderId: input.senderId ?? input.senderName,
+      senderName: input.senderName,
+      text: input.text,
+      timestamp: input.timestamp,
+      threadId: input.threadId,
+      caseId: existingCase.id,
+      rawPayload: {
+        ...rawPayload,
+        reviewStatus: 'pending',
+        reviewReason: '此 Gmail thread 已被使用者歸類為非商業信件；新訊息需人工確認是否重新分類。',
+        manualNonCaseThreadCaseId: existingCase.id,
+      },
+    });
+    const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: input.senderName, text: input.text, receivedAt: message.timestamp, threadMessages, existingCase});
+    const extraction = {...threadContext.extraction, missingFields: computeStageAwareMissingFields({extraction: threadContext.extraction, caseRecord: existingCase})};
+    await createAiExtraction(message.id, extraction, modelName, {overallConfidence, fieldConfidence, warnings, threadContext});
+    const excludedMessage = await markMessageAsManualNonCase(message.id, '已標記非商業 thread 收到新訊息，需人工確認是否重新分類。');
+    return {message: excludedMessage ?? message, extraction, case: existingCase, alerts: [], modelName, similarCases: [], threadContext, reviewItems: []};
+  }
+
   const existingCaseId = input.threadId ? await findLatestCaseIdByThreadId(input.threadId) : null;
   const [existingCase, threadMessages] = await Promise.all([
     existingCaseId ? findCaseById(existingCaseId) : Promise.resolve(null),

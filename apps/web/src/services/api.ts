@@ -59,8 +59,8 @@ export function getCustomerDetail(id: string) {
   return request<CustomerDetail>(`/api/customers/${id}/details`);
 }
 
-export function getCaseDetail(id: string) {
-  return request<CaseDetail>(`/api/cases/${id}/details`);
+export function getCaseDetail(id: string, options: {includeExcluded?: boolean} = {}) {
+  return request<CaseDetail>(`/api/cases/${id}/details${options.includeExcluded ? '?includeExcluded=true' : ''}`);
 }
 
 export function updateCaseStatus(id: string, status: CaseStatus) {
@@ -69,6 +69,14 @@ export function updateCaseStatus(id: string, status: CaseStatus) {
 
 export function updateCase(id: string, input: {status?: CaseStatus; quoteAmount?: number | null; expectedDeadline?: string | null; summary?: string}) {
   return patch<CaseRecord>(`/api/cases/${id}`, input);
+}
+
+export function markCaseNonCase(id: string, reason: string) {
+  return post<{case: CaseRecord; caseDetail: CaseDetail | null}>(`/api/cases/${id}/mark-non-case`, {reason});
+}
+
+export function restoreCase(id: string) {
+  return post<{case: CaseRecord; caseDetail: CaseDetail | null}>(`/api/cases/${id}/restore`, {});
 }
 
 export function resolveAlert(id: string) {

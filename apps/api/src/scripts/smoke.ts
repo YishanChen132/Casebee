@@ -1,7 +1,7 @@
 import {Buffer} from 'node:buffer';
 import {createAlert, resolveAlert} from '../repositories/alertsRepository.js';
 import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewItem} from '../repositories/aiReviewRepository.js';
-import {findAllCases, findCaseDetailById, updateCaseFields} from '../repositories/casesRepository.js';
+import {findAllCases, findCaseDetailById, markCaseAsNonCase, restoreNonCaseCase, updateCaseFields} from '../repositories/casesRepository.js';
 import {findCustomerDetailById, findCustomerSummaries} from '../repositories/customersRepository.js';
 import {findGmailSkippedMessages, markGmailSkippedMessageError, markGmailSkippedMessageRestored, upsertGmailSkippedMessage} from '../repositories/gmailSkippedMessagesRepository.js';
 import {findSenderEmailExclusionRule, setMessageExclusionRuleActive} from '../repositories/messageExclusionRulesRepository.js';
@@ -164,6 +164,63 @@ async function main() {
     caseId: restoreImport.case.id,
     rawPayload: {smokeRestore: 'second-message'},
   });
+  const independentlyExcludedMessage = await createMessage({
+    platform: 'Gmail',
+    senderId: 'smoke-restore@example.com',
+    senderName: 'Smoke Restore Client',
+    text: '這是一封預先獨立排除的非案件訊息。',
+    threadId: restoreImport.message.threadId,
+    caseId: restoreImport.case.id,
+    rawPayload: {smokeRestore: 'pre-excluded-message'},
+  });
+  await excludeMessage(independentlyExcludedMessage.id, 'Smoke pre-existing independent exclusion');
+  const originalCaseId = restoreImport.case.id;
+  const originalMessageIds = [restoreImport.message.id, secondRestoreMessage.id].sort();
+  const originalThreadIds = [restoreImport.message.threadId, secondRestoreMessage.threadId].sort();
+  const casesBeforeThreadImport = await pool.query('SELECT COUNT(*)::int AS count FROM cases');
+  const nonCaseMarked = await markCaseAsNonCase(restoreImport.case.id, 'Smoke manual non-case classification');
+  assert(nonCaseMarked?.id === restoreImport.case.id && nonCaseMarked.exclusionSource === 'manual_non_case', 'Expected manual non-case classification to hide case with manual_non_case source.');
+  const hiddenFromKanban = await findAllCases();
+  assert(!hiddenFromKanban.some((item) => item.id === restoreImport.case.id), 'Expected manually non-case case to be hidden from active Kanban cases.');
+  const nonCaseMessages = await findAllMessages('excluded');
+  const hiddenMessageIds = nonCaseMessages.filter((message) => message.caseId === restoreImport.case.id && message.exclusionSource === 'manual_non_case').map((message) => message.id).sort();
+  assert(hiddenMessageIds.join(',') === originalMessageIds.join(','), 'Expected all case messages to appear in excluded/non-case message list.');
+  const preservedIndependentExclusion = await pool.query('SELECT excluded_reason, exclusion_source FROM messages WHERE id = $1', [independentlyExcludedMessage.id]);
+  assert(preservedIndependentExclusion.rows[0]?.exclusion_source === 'manual_message' && preservedIndependentExclusion.rows[0]?.excluded_reason === 'Smoke pre-existing independent exclusion', 'Expected manual non-case classification to preserve pre-existing independent message exclusion state.');
+  const nonCaseDetail = await findCaseDetailById(restoreImport.case.id, {includeExcluded: true});
+  assert(nonCaseDetail?.messages.length === 3, 'Expected includeExcluded case detail to show all related messages, including independently excluded ones.');
+  const noCaseSenderRule = await findSenderEmailExclusionRule('Gmail', 'smoke-restore@example.com');
+  assert(!noCaseSenderRule, 'Expected manual non-case classification not to create sender exclusion rule.');
+  const markedAgain = await markCaseAsNonCase(restoreImport.case.id, 'Smoke manual non-case classification');
+  assert(markedAgain?.id === restoreImport.case.id && markedAgain.exclusionSource === 'manual_non_case', 'Expected repeated manual non-case classification to be idempotent.');
+  const nonCaseThreadImport = await importMessage({
+    platform: 'Gmail',
+    senderId: 'smoke-restore@example.com',
+    senderName: 'Smoke Restore Client',
+    text: '同一 thread 的新合作邀約：想詢問品牌識別設計報價，預算 60000。',
+    threadId: restoreImport.message.threadId,
+    rawPayload: {smokeRestore: 'manual-non-case-thread-follow-up'},
+  });
+  const casesAfterThreadImport = await pool.query('SELECT COUNT(*)::int AS count FROM cases');
+  assert(casesAfterThreadImport.rows[0]?.count === casesBeforeThreadImport.rows[0]?.count, 'Expected manual_non_case thread follow-up not to create a duplicate case.');
+  assert(nonCaseThreadImport.case.id === restoreImport.case.id && nonCaseThreadImport.case.exclusionSource === 'manual_non_case', 'Expected manual_non_case thread follow-up to stay linked to the original hidden case without restoring it.');
+  assert(nonCaseThreadImport.message.caseId === restoreImport.case.id && nonCaseThreadImport.message.exclusionSource === 'manual_non_case', 'Expected manual_non_case thread follow-up message to be excluded pending human review.');
+  const pendingThreadReview = await pool.query("SELECT raw_payload->>'reviewStatus' AS review_status FROM messages WHERE id = $1", [nonCaseThreadImport.message.id]);
+  assert(pendingThreadReview.rows[0]?.review_status === 'pending', 'Expected manual_non_case thread follow-up to require human review instead of silent restore.');
+  const restoredNonCase = await restoreNonCaseCase(restoreImport.case.id);
+  assert(restoredNonCase?.id === originalCaseId && !restoredNonCase.excludedAt, 'Expected restore to preserve and unhide original case id.');
+  const restoredNonCaseAgain = await restoreNonCaseCase(restoreImport.case.id);
+  assert(restoredNonCaseAgain?.id === originalCaseId && !restoredNonCaseAgain.excludedAt, 'Expected repeated case restore to be idempotent.');
+  const restoredRows = await pool.query('SELECT id, thread_id, excluded_at FROM messages WHERE case_id = $1 ORDER BY id', [restoreImport.case.id]);
+  assert(restoredRows.rows.some((row) => String(row.id) === nonCaseThreadImport.message.id), 'Expected restore to preserve follow-up message id.');
+  assert(originalMessageIds.every((id) => restoredRows.rows.some((row) => String(row.id) === id)), 'Expected restore to preserve original message ids.');
+  assert(originalThreadIds.every((threadId) => restoredRows.rows.some((row) => String(row.thread_id) === threadId)), 'Expected restore to preserve thread ids.');
+  const preExcludedAfterRestore = restoredRows.rows.find((row) => String(row.id) === independentlyExcludedMessage.id);
+  assert(preExcludedAfterRestore?.excluded_at, 'Expected restore to preserve pre-existing independent message exclusion.');
+  const restoredManualNonCaseRows = restoredRows.rows.filter((row) => String(row.id) !== independentlyExcludedMessage.id);
+  assert(restoredManualNonCaseRows.every((row) => !row.excluded_at), 'Expected restore to unhide only manual non-case messages.');
+  await pool.query('DELETE FROM ai_extractions WHERE message_id = $1', [nonCaseThreadImport.message.id]);
+  await pool.query('DELETE FROM messages WHERE id = $1', [nonCaseThreadImport.message.id]);
   const firstExcluded = await excludeMessage(restoreImport.message.id, 'Smoke restore exclusion first');
   assert(firstExcluded?.excludedCaseId === null, 'Expected case to remain visible while another active message exists.');
   const stillVisibleCase = await pool.query('SELECT excluded_at FROM cases WHERE id = $1', [restoreImport.case.id]);
@@ -185,8 +242,8 @@ async function main() {
   const stillManualHiddenCase = await pool.query('SELECT excluded_at, exclusion_source FROM cases WHERE id = $1', [restoreImport.case.id]);
   assert(stillManualHiddenCase.rows[0]?.excluded_at && stillManualHiddenCase.rows[0]?.exclusion_source === 'manual_case', 'Expected manually excluded case to remain hidden after message restore.');
   await pool.query('DELETE FROM alerts WHERE case_id = $1', [restoreImport.case.id]);
-  await pool.query('DELETE FROM ai_extractions WHERE message_id = $1', [restoreImport.message.id]);
-  await pool.query('DELETE FROM messages WHERE id = ANY($1::text[])', [[restoreImport.message.id, secondRestoreMessage.id]]);
+  await pool.query('DELETE FROM ai_extractions WHERE message_id = ANY($1::text[])', [[restoreImport.message.id, nonCaseThreadImport.message.id]]);
+  await pool.query('DELETE FROM messages WHERE id = ANY($1::text[])', [[restoreImport.message.id, secondRestoreMessage.id, independentlyExcludedMessage.id, nonCaseThreadImport.message.id]]);
   await pool.query('DELETE FROM cases WHERE id = $1', [restoreImport.case.id]);
   await pool.query("DELETE FROM customers WHERE contact_handle = 'smoke-restore@example.com' AND NOT EXISTS (SELECT 1 FROM cases WHERE cases.customer_id = customers.id)");
 

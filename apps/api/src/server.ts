@@ -4,7 +4,7 @@ import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@
 import './config/env.js';
 import {checkDatabase} from './db/pool.js';
 import {resolveAlert} from './repositories/alertsRepository.js';
-import {findAllCases, findCaseById, findCaseDetailById, updateCaseFields} from './repositories/casesRepository.js';
+import {findAllCases, findCaseById, findCaseDetailById, markCaseAsNonCase, restoreNonCaseCase, updateCaseFields} from './repositories/casesRepository.js';
 import {findCustomerDetailById, findCustomerSummaries} from './repositories/customersRepository.js';
 import {findGmailSkippedMessages} from './repositories/gmailSkippedMessagesRepository.js';
 import {excludeMessage, excludeSenderForMessage, findAllMessages, findReplyStatusHistoryByMessageId, restoreMessage, setReplyStatus} from './repositories/messagesRepository.js';
@@ -107,7 +107,7 @@ app.get('/api/cases/:id', async (request, response) => {
 
 app.get('/api/cases/:id/details', async (request, response) => {
   try {
-    const item = await findCaseDetailById(request.params.id);
+    const item = await findCaseDetailById(request.params.id, {includeExcluded: request.query.includeExcluded === 'true'});
     if (!item) {
       response.status(404).json({error: {message: 'Case not found'}});
       return;
@@ -116,6 +116,39 @@ app.get('/api/cases/:id/details', async (request, response) => {
     response.json({data: item});
   } catch (error) {
     response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to load case detail'}});
+  }
+});
+
+app.post('/api/cases/:id/mark-non-case', async (request, response) => {
+  const payload = request.body as {reason?: unknown};
+  const reason = typeof payload.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : '使用者手動歸類為非商業信件';
+
+  try {
+    const item = await markCaseAsNonCase(request.params.id, reason);
+    if (!item) {
+      response.status(404).json({error: {message: 'Case not found'}});
+      return;
+    }
+    const detail = await findCaseDetailById(item.id, {includeExcluded: true});
+    response.json({data: {case: item, caseDetail: detail}});
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to mark case as non-case';
+    response.status(message.includes('another source') ? 409 : 500).json({error: {message}});
+  }
+});
+
+app.post('/api/cases/:id/restore', async (request, response) => {
+  try {
+    const item = await restoreNonCaseCase(request.params.id);
+    if (!item) {
+      response.status(404).json({error: {message: 'Case not found'}});
+      return;
+    }
+    const detail = await findCaseDetailById(item.id, {includeExcluded: true});
+    response.json({data: {case: item, caseDetail: detail}});
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to restore case';
+    response.status(message.includes('another source') ? 409 : 500).json({error: {message}});
   }
 });
 
