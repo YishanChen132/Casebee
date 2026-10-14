@@ -392,6 +392,63 @@ async function main() {
       expected: {clientName: '小島咖啡', projectItem: '短影音', quoteAmount: 20000, expectedDeadline: '9/4', submissionDeadline: '9/4', publishDeadline: null, nextAction: null, intent: '一般訊息'},
     },
     {
+      name: 'collaboration reply intent with R02 deadlines',
+      input: {
+        senderName: '品牌行銷部',
+        text: 'Subject: CaseBee-P6B2D-R02｜短影音製作合作邀約與時程確認\n\n您好，我們想邀請您製作 3 支品牌短影音。預算：NT$ 30,000。初稿請於 2026 年 11 月 15 日前提交，預計 2026 年 11 月 25 日發布。請於 2026 年 10 月 20 日前回覆合作意願。',
+      },
+      expected: {clientName: '品牌行銷', projectItem: '短影音', quoteAmount: 30000, expectedDeadline: '11/15', submissionDeadline: '11/15', publishDeadline: '11/25', nextAction: '回覆合作意願', intent: '合作邀請'},
+    },
+    {
+      name: 'collaboration reply whether cooperate',
+      input: {
+        senderName: '晴森品牌',
+        text: '請在 2026 年 10 月 20 日前回覆是否合作。',
+      },
+      expected: {clientName: '晴森品牌', projectItem: null, quoteAmount: null, expectedDeadline: '10/20', submissionDeadline: null, publishDeadline: null, nextAction: '回覆合作意願', intent: '一般訊息'},
+    },
+    {
+      name: 'collaboration reply availability',
+      input: {
+        senderName: '禾日生活',
+        text: '請回覆是否可以配合本次合作。',
+      },
+      expected: {clientName: '禾日生活', projectItem: null, quoteAmount: null, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, nextAction: '回覆合作意願', intent: '一般訊息'},
+    },
+    {
+      name: 'collaboration confirm intent before deadline',
+      input: {
+        senderName: '森嶼行銷',
+        text: '請於期限前確認合作意願。',
+      },
+      expected: {clientName: '森嶼行銷', projectItem: null, quoteAmount: null, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, nextAction: '回覆合作意願', intent: '確認合作'},
+    },
+    {
+      name: 'non-business notice no collaboration reply action',
+      input: {
+        senderName: '活動中心',
+        text: '校園公告：請於期限前完成活動報名資料，逾期不受理。',
+      },
+      expected: {clientName: '活動中心', projectItem: null, quoteAmount: null, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, nextAction: null, intent: '一般訊息'},
+    },
+    {
+      name: 'client future reply no fabricated action',
+      input: {
+        senderName: 'Mori Select',
+        text: '短影音預算 30000。我們內部會在 10/20 前回覆合作意願。',
+      },
+      expected: {clientName: 'Mori Select', projectItem: '短影音', quoteAmount: 30000, expectedDeadline: '10/20', submissionDeadline: null, publishDeadline: null, nextAction: null, intent: '一般訊息'},
+    },
+    {
+      name: 'schedule action remains explicit',
+      input: {
+        senderName: '青森旅店',
+        text: '短影音拍攝想約下週，請確認檔期。',
+        receivedAt: '2026-08-31T00:00:00+08:00',
+      },
+      expected: {clientName: '青森旅店', projectItem: '短影音', quoteAmount: null, expectedDeadline: '9/7', submissionDeadline: null, publishDeadline: null, nextAction: '確認檔期', intent: '一般訊息'},
+    },
+    {
       name: 'required materials waiting',
       input: {
         senderName: '森木科技',

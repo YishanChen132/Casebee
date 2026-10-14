@@ -208,5 +208,19 @@
     "senderName": "遠嶼科技",
     "text": "官網設計已完成，尾款也收到，謝謝。",
     "expected": {"clientName": "遠嶼科技", "projectItem": "官網設計", "quoteAmount": null, "expectedDeadline": null, "submissionDeadline": null, "publishDeadline": null, "nextAction": null, "requiredMaterials": [], "intent": "完成結案", "caseStatus": "已完成", "missingFields": []}
+  },
+  {
+    "id": "gmail-collab-reply-intent-030",
+    "category": "next_action",
+    "senderName": "品牌行銷部",
+    "text": "Subject: CaseBee-P6B2D-R02｜短影音製作合作邀約與時程確認\n\n您好，我們想邀請您製作 3 支品牌短影音。預算：NT$ 30,000。初稿請於 2026 年 11 月 15 日前提交，預計 2026 年 11 月 25 日發布。請於 2026 年 10 月 20 日前回覆合作意願。",
+    "expected": {"clientName": "品牌行銷", "projectItem": "短影音", "quoteAmount": 30000, "expectedDeadline": "11/15", "submissionDeadline": "11/15", "publishDeadline": "11/25", "nextAction": "回覆合作意願", "requiredMaterials": [], "intent": "合作邀請", "missingFields": ["deliverables", "usage_rights", "revision_scope"]}
+  },
+  {
+    "id": "next-action-no-explicit-request-031",
+    "category": "next_action_negative",
+    "senderName": "Mori Select",
+    "text": "短影音預算 30000。我們內部會在 10/20 前回覆合作意願。",
+    "expected": {"clientName": "Mori Select", "projectItem": "短影音", "quoteAmount": 30000, "expectedDeadline": "10/20", "submissionDeadline": null, "publishDeadline": null, "nextAction": null, "requiredMaterials": [], "intent": "一般訊息", "missingFields": []}
   }
 ]

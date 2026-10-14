@@ -277,7 +277,17 @@ function extractRequiredMaterials(text: string, providedMaterials: string[]) {
   return unique.includes('產品圖片') ? unique.filter((item) => item !== '產品') : unique;
 }
 
+function hasExplicitCollaborationReplyRequest(text: string) {
+  return normalizeText(text).split(/[。；;\n]/).some((clause) => (
+    /(?:請|麻煩|煩請)/.test(clause)
+    && /(?:回覆|確認)/.test(clause)
+    && /(?:合作意願|是否合作|是否可以配合|可否配合|可以配合(?:本次)?合作|本次合作)/.test(clause)
+    && !/(?:已回覆|回覆如下|自動回覆)/.test(clause)
+  ));
+}
+
 function inferNextAction(input: {text: string; intent: string; quoteAmount: number | null; caseStatus: CaseStatus; requiredMaterials: string[]; submissionDeadline: string | null; profile: ExtractionProfile}) {
+  if (hasExplicitCollaborationReplyRequest(input.text)) return {nextAction: '回覆合作意願', nextActionSource: 'extracted' as const};
   const explicit: Array<[RegExp, string]> = [
     [/請.*報價|提供報價|估價/, '提供報價'],
     [/確認檔期|檔期/, '確認檔期'],

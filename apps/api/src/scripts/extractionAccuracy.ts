@@ -85,6 +85,7 @@ const actionCategoryMap: Record<string, string> = {
   '修改內容': 'revise_content',
   '確認合約': 'confirm_contract',
   '確認付款': 'confirm_payment',
+  '回覆合作意願': 'reply_collaboration_intent',
   '發布內容': 'publish_content',
 };
 
