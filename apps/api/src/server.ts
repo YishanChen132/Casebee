@@ -11,7 +11,7 @@ import {findGmailSkippedMessages} from './repositories/gmailSkippedMessagesRepos
 import {excludeMessage, excludeSenderForMessage, findAllMessages, findReplyStatusHistoryByMessageId, restoreMessage, setReplyStatus} from './repositories/messagesRepository.js';
 import {findAllMessageExclusionRules, setMessageExclusionRuleActive} from './repositories/messageExclusionRulesRepository.js';
 import {createRagExample, deactivateRagExample, findAllRagExamples} from './repositories/ragExamplesRepository.js';
-import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewItem} from './repositories/aiReviewRepository.js';
+import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewItem, ReviewConflictError} from './repositories/aiReviewRepository.js';
 import {enrichBusinessRisk, getBusinessRiskSummary} from './services/businessRiskService.js';
 import {importDemoMessages} from './services/demoImportService.js';
 import {createGmailAuthUrl, getGmailStatus, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages} from './services/gmailService.js';
@@ -295,7 +295,7 @@ app.post('/api/messages/:id/reanalyze', async (request, response) => {
 
     response.json({data: result});
   } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to reanalyze message'}});
+    response.status(error instanceof ReviewConflictError ? 409 : 500).json({error: {message: error instanceof Error ? error.message : 'Failed to reanalyze message'}});
   }
 });
 
@@ -353,7 +353,7 @@ app.post('/api/reviews/:id/resolve', async (request, response) => {
     }
     response.json({data: result});
   } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to resolve review item'}});
+    response.status(error instanceof ReviewConflictError ? 409 : 400).json({error: {message: error instanceof Error ? error.message : 'Failed to resolve review item'}});
   }
 });
 
@@ -377,7 +377,7 @@ app.post('/api/messages/import', async (request, response) => {
     });
     response.status(201).json({data: result});
   } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to import message'}});
+    response.status(error instanceof ReviewConflictError ? 409 : 500).json({error: {message: error instanceof Error ? error.message : 'Failed to import message'}});
   }
 });
 

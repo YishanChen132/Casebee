@@ -331,6 +331,9 @@ export interface AiReviewItem {
   messageId: string;
   caseId: string;
   alertId: string | null;
+  extractionId: string | null;
+  dedupKey: string | null;
+  isStale: boolean;
   field: ThreadAwareField;
   existingValue: unknown;
   suggestedValue: unknown;
@@ -340,6 +343,8 @@ export interface AiReviewItem {
   resolvedAt: string | null;
   createdAt: string;
 }
+
+export type ReviewEventSource = 'import' | 'reanalysis';
 
 export interface AiReviewHistoryItem {
   id: string;

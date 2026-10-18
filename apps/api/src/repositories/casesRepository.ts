@@ -8,6 +8,7 @@ import {isMeaningfulDisplayText, sanitizeDisplayText} from '../services/emailBod
 import {syncMissingFieldAlerts} from './alertsRepository.js';
 import {findLatestBusinessProfileByCustomerId, findLatestBusinessRiskScoreByCustomerId} from './businessRepository.js';
 import {mapAlert, mapCase, mapMessage} from './mappers.js';
+import {refreshCaseReviewState, ReviewConflictError} from './aiReviewRepository.js';
 
 const validCaseStatuses: CaseRecord['status'][] = [
   '潛在詢問',
@@ -73,8 +74,10 @@ export async function findAllCases(): Promise<CaseRecord[]> {
 }
 
 export async function findCaseById(id: string): Promise<CaseRecord | null> {
-  const result = await pool.query('SELECT * FROM cases WHERE id = $1 AND excluded_at IS NULL', [id]);
-  return result.rows[0] ? mapCase(result.rows[0]) : null;
+  const result = await pool.query('SELECT *, md5(to_jsonb(cases)::text) AS analysis_token FROM cases WHERE id = $1 AND excluded_at IS NULL', [id]);
+  if (!result.rows[0]) return null;
+  // Internal optimistic token, not part of API JSON or the public Case contract.
+  return Object.defineProperty(mapCase(result.rows[0]), 'analysisToken', {value: result.rows[0].analysis_token});
 }
 
 export async function findCaseByIdIncludingExcluded(id: string): Promise<CaseRecord | null> {
@@ -310,6 +313,7 @@ export async function updateCaseFields(caseId: string, input: {status?: CaseReco
   }
 
   const result = await pool.query(`UPDATE cases SET ${updates.join(', ')}, updated_at = now() WHERE id = $1 RETURNING *`, values);
+  if (result.rows[0]) await refreshCaseReviewState(caseId);
   return result.rows[0] ? syncCaseMissingFields(mapCase(result.rows[0])) : null;
 }
 
@@ -327,7 +331,7 @@ export async function updateCaseMissingFields(caseId: string, missingFields: str
   return result.rows[0] ? mapCase(result.rows[0]) : null;
 }
 
-export async function updateCaseFromThreadExtraction(caseId: string, extraction: AiExtraction): Promise<CaseRecord | null> {
+export async function updateCaseFromThreadExtraction(caseId: string, extraction: AiExtraction, baseline?: CaseRecord): Promise<CaseRecord | null> {
   const projectItem = extraction.projectItem ?? '待釐清需求';
   const riskLevel = extraction.missingFields.length > 0 ? 'warning' : 'normal';
   const result = await pool.query(
@@ -348,15 +352,16 @@ export async function updateCaseFromThreadExtraction(caseId: string, extraction:
           missing_fields = $15::jsonb,
           status = $16,
           updated_at = now()
-      WHERE id = $1 AND excluded_at IS NULL
+      WHERE id = $1 AND excluded_at IS NULL AND ($17::text IS NULL OR md5(to_jsonb(cases)::text)=$17)
       RETURNING *`,
-    [caseId, projectItem, extraction.quoteAmount, extraction.expectedDeadline, extraction.submissionDeadline, extraction.publishDeadline, extraction.deliverables === null ? null : JSON.stringify(normalizeDeliverables(extraction.deliverables)), extraction.deliverablesSource, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus],
+    [caseId, projectItem, extraction.quoteAmount, extraction.expectedDeadline, extraction.submissionDeadline, extraction.publishDeadline, extraction.deliverables === null ? null : JSON.stringify(normalizeDeliverables(extraction.deliverables)), extraction.deliverablesSource, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus, (baseline as CaseRecord & {analysisToken?: string})?.analysisToken ?? null],
   );
+  if (baseline && !result.rows[0]) throw new ReviewConflictError('Case changed during analysis; retry with current values');
   return result.rows[0] ? mapCase(result.rows[0]) : null;
 }
 
-export async function updateCaseFromReanalysis(caseId: string, extraction: AiExtraction) {
-  const existing = await findCaseById(caseId);
+export async function updateCaseFromReanalysis(caseId: string, extraction: AiExtraction, baseline?: CaseRecord | null) {
+  const existing = baseline ?? await findCaseById(caseId);
   const submissionDeadline = existing?.submissionDeadline && extraction.submissionDeadline !== existing.submissionDeadline ? existing.submissionDeadline : extraction.submissionDeadline;
   const publishDeadline = existing?.publishDeadline && extraction.publishDeadline !== existing.publishDeadline ? existing.publishDeadline : extraction.publishDeadline;
   const expectedDeadline = existing?.expectedDeadline && extraction.expectedDeadline !== existing.expectedDeadline ? existing.expectedDeadline : extraction.expectedDeadline;
@@ -383,9 +388,10 @@ export async function updateCaseFromReanalysis(caseId: string, extraction: AiExt
           missing_fields = $15::jsonb,
           status = $16,
           updated_at = now()
-     WHERE id = $1 AND excluded_at IS NULL
+     WHERE id = $1 AND excluded_at IS NULL AND ($17::text IS NULL OR md5(to_jsonb(cases)::text)=$17)
      RETURNING *`,
-    [caseId, projectItem, extraction.quoteAmount, expectedDeadline, submissionDeadline, publishDeadline, deliverables === null ? null : JSON.stringify(normalizeDeliverables(deliverables)), deliverablesSource, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus],
+    [caseId, projectItem, extraction.quoteAmount, expectedDeadline, submissionDeadline, publishDeadline, deliverables === null ? null : JSON.stringify(normalizeDeliverables(deliverables)), deliverablesSource, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus, (existing as CaseRecord & {analysisToken?: string})?.analysisToken ?? null],
   );
+  if (existing && !result.rows[0]) throw new ReviewConflictError('Case changed during analysis; retry with current values');
   return result.rows[0] ? mapCase(result.rows[0]) : null;
 }

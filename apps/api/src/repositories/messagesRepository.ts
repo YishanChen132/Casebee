@@ -3,6 +3,7 @@ import type {ExclusionSource, MessageEvent, MessageReplyStatusHistoryItem, Platf
 import {pool} from '../db/pool.js';
 import {upsertSenderEmailExclusionRule} from './messageExclusionRulesRepository.js';
 import {mapMessage} from './mappers.js';
+import {activeReviewPredicate} from './aiReviewRepository.js';
 
 export type MessageVisibility = 'active' | 'excluded' | 'all';
 
@@ -15,12 +16,12 @@ function visibilityWhereClause(visibility: MessageVisibility) {
 export async function findAllMessages(visibility: MessageVisibility = 'active'): Promise<MessageEvent[]> {
   const result = await pool.query(
     `SELECT messages.*,
-            CASE WHEN EXISTS (SELECT 1 FROM ai_review_items WHERE ai_review_items.message_id = messages.id AND ai_review_items.status = 'pending') THEN 'pending'
-                 WHEN EXISTS (SELECT 1 FROM ai_review_items WHERE ai_review_items.message_id = messages.id) THEN 'resolved'
+             CASE WHEN EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.message_id=messages.id AND ${activeReviewPredicate}) THEN 'pending'
+                  WHEN EXISTS (SELECT 1 FROM ai_review_items WHERE ai_review_items.message_id = messages.id AND ai_review_items.status <> 'pending') THEN 'resolved'
                  WHEN messages.raw_payload->>'reviewStatus' = 'pending' THEN 'pending'
                  ELSE 'none'
             END AS review_status,
-            (EXISTS (SELECT 1 FROM ai_review_items WHERE ai_review_items.message_id = messages.id AND ai_review_items.status = 'pending')
+             (EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.message_id=messages.id AND ${activeReviewPredicate})
               OR messages.raw_payload->>'reviewStatus' = 'pending') AS needs_human_review
      FROM messages
      ${visibilityWhereClause(visibility)}

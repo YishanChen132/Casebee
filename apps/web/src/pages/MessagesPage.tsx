@@ -459,6 +459,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
       setLastResult(result.case ? result : null);
       setSelectedCaseDetail(result.caseDetail);
       await refreshMessageLists();
+      setReviewDetail(await getMessageReview(selectedMessage.id));
       setReanalyzeStatus(`重新分析完成：${displayText(result.extraction.projectItem, '未擷取專案')}，模型 ${result.modelName}`);
     } catch (error) {
       setReanalyzeStatus(error instanceof Error ? error.message : '重新分析失敗。');
@@ -493,6 +494,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
       setReviewStatus(action === 'apply' ? '已採用新值並更新案件。' : action === 'keep' ? '已保留舊值。' : '已套用手動修改值。');
     } catch (error) {
       setReviewStatus(error instanceof Error ? error.message : '人工確認更新失敗。');
+      await refreshSelectedReview().catch(() => undefined);
     }
   };
 
@@ -703,17 +705,17 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                       <h3>AI 人工確認</h3>
                       <p>確認前不會覆寫案件關鍵欄位。請比較既有值與 AI 建議值後決定。</p>
                     </div>
-                    <span>{reviewDetail.items.filter((item) => item.status === 'pending').length} 待處理</span>
+                    <span>{reviewDetail.items.filter((item) => item.status === 'pending' && !item.isStale).length} 待處理</span>
                   </div>
                   {reviewDetail.items.map((item) => (
                     <article key={item.id} className={item.status === 'pending' ? 'review-field-row' : 'review-field-row review-field-row--resolved'}>
                       <div>
                         <strong>{formatField(item.field)}</strong>
-                        <small>{item.isConflict ? '衝突' : '變更'}・來源 {item.source}・{item.status}</small>
+                        <small>{item.isConflict ? '衝突' : '變更'}・來源 {item.source}・{item.isStale ? '案件已更新，此建議已過期' : item.status}</small>
                       </div>
                       <div><span>既有值</span><p>{formatReviewValue(item.existingValue)}</p></div>
                       <div><span>建議值</span><p>{formatReviewValue(item.suggestedValue)}</p></div>
-                      {item.status === 'pending' ? (
+                      {item.status === 'pending' && !item.isStale ? (
                         <div className="review-field-actions">
                           <button type="button" onClick={() => void handleResolveReview(item, 'apply')}>採用新值</button>
                           <button type="button" onClick={() => void handleResolveReview(item, 'keep')}>保留舊值</button>

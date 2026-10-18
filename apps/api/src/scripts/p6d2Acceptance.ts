@@ -33,6 +33,7 @@ async function main() {
     delete after[key].deliverables_source;
   }
   assert.deepEqual(after, before);
+  await pool.query(await readFile(new URL('../../../../database/migrations/005_p6d3_review_lifecycle.sql', import.meta.url), 'utf8'));
   assert.equal((await findCaseById('legacy-case'))?.deliverables, null);
   assert.deepEqual(normalizeDeliverables([]), []);
   assert.equal(normalizeDeliverables([{name: '', quantity: 3, unit: '支'}]), null);

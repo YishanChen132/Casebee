@@ -1,7 +1,7 @@
-import type {AiExtraction, Alert, CaseRecord, MessageEvent, Platform, ThreadAwareExtractionResult, ThreadAwareField} from '@casebee/shared';
-import {createAiExtraction} from '../repositories/aiExtractionsRepository.js';
-import {createAlert} from '../repositories/alertsRepository.js';
-import {createReviewItems} from '../repositories/aiReviewRepository.js';
+import type {AiExtraction, CaseRecord, MessageEvent, Platform, ThreadAwareExtractionResult} from '@casebee/shared';
+import {createAiExtraction, markExtractionReviewFailure} from '../repositories/aiExtractionsRepository.js';
+import {ReviewConflictError} from '../repositories/aiReviewRepository.js';
+import {coordinateMessageReview, protectReviewedFields} from './reviewCoordinationService.js';
 import {createCaseFromExtraction, findCaseById, findCaseByIdIncludingExcluded, updateCaseFromThreadExtraction} from '../repositories/casesRepository.js';
 import {findOrCreateCustomer} from '../repositories/customersRepository.js';
 import {attachMessageToCase, createMessage, findLatestCaseIdByThreadId, findManualNonCaseCaseIdByThreadId, findMessagesByThreadId, markMessageAsManualNonCase, setSystemPendingReplyIfUnset} from '../repositories/messagesRepository.js';
@@ -84,53 +84,38 @@ export async function importMessage(input: {platform: Platform; senderId?: strin
   });
 
   const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: input.senderName, text: input.text, receivedAt: message.timestamp, threadMessages, existingCase});
+  if (existingCase) await protectReviewedFields(existingCase, threadContext);
   const extraction = {...threadContext.extraction, missingFields: computeStageAwareMissingFields({extraction: threadContext.extraction, caseRecord: existingCase})};
-  await createAiExtraction(message.id, extraction, modelName, {overallConfidence, fieldConfidence, warnings, threadContext});
+  const savedExtraction = await createAiExtraction(message.id, extraction, modelName, {overallConfidence, fieldConfidence, warnings, threadContext, eventSource: 'import'});
 
   const safeExtraction = existingCase ? caseSafeExtraction(extraction, existingCase, threadContext) : extraction;
   safeExtraction.missingFields = computeStageAwareMissingFields({extraction: safeExtraction, caseRecord: existingCase});
 
-  const caseRecord = existingCase
-    ? await updateCaseFromThreadExtraction(existingCase.id, safeExtraction)
-    : await createCaseFromExtraction({
-      customer: await findOrCreateCustomer({
-        name: extraction.clientName ?? input.senderName,
+  let caseRecord: CaseRecord | null;
+  try {
+    caseRecord = existingCase
+      ? await updateCaseFromThreadExtraction(existingCase.id, safeExtraction, existingCase)
+      : await createCaseFromExtraction({
+        customer: await findOrCreateCustomer({
+          name: extraction.clientName ?? input.senderName,
+          platform: input.platform,
+          contactHandle: input.senderId ?? input.senderName,
+        }),
         platform: input.platform,
-        contactHandle: input.senderId ?? input.senderName,
-      }),
-      platform: input.platform,
-      extraction: safeExtraction,
-    });
+        extraction: safeExtraction,
+      });
+  } catch (error) {
+    await markExtractionReviewFailure(String(savedExtraction.id), error instanceof ReviewConflictError ? 'stale_analysis_baseline' : 'case_update_failed');
+    throw error;
+  }
   if (!caseRecord) {
     throw new Error('Failed to create or update case from extraction');
   }
   await attachMessageToCase(message.id, caseRecord.id);
   const linkedMessage: MessageEvent = await setSystemPendingReplyIfUnset(message.id) ?? await attachMessageToCase(message.id, caseRecord.id);
-  const threadAlerts: Alert[] = [];
-  if (threadContext.needsHumanReview) {
-    threadAlerts.push(await createAlert({
-      caseId: caseRecord.id,
-      type: 'needs_human_review',
-      title: 'Thread 欄位衝突需人工確認',
-      message: threadContext.conflictingFields.length > 0 ? threadContext.conflictingFields.map((field) => `${field.field}: 既有 ${String(field.existing)}，新信 ${String(field.extracted)}`).join('；') : 'AI 擷取到新的 thread 欄位值，套用前需人工確認。',
-      severity: 'warning',
-    }));
-  }
-  const reviewFields = new Set(threadContext.conflictingFields.map((field) => field.field));
-  const reviewItems = await createReviewItems(Array.from(reviewFields).map((field) => {
-    const conflict = threadContext.conflictingFields.find((item) => item.field === field);
-    return {
-      messageId: message.id,
-      caseId: caseRecord.id,
-      alertId: threadAlerts[0]?.id ?? null,
-      field: field as ThreadAwareField,
-      existingValue: conflict?.existing ?? existingCase?.[field as keyof typeof existingCase] ?? null,
-      suggestedValue: conflict?.extracted ?? threadContext.changedFields[field as keyof typeof threadContext.changedFields] ?? null,
-      source: conflict ? 'conflict' as const : 'changed' as const,
-      isConflict: Boolean(conflict),
-    };
-  }));
-  const alerts = [...threadAlerts, ...(await runRules(caseRecord, extraction))];
+  const review = await coordinateMessageReview({messageId: message.id, caseId: caseRecord.id, extractionId: String(savedExtraction.id), eventSource: 'import', threadContext});
+  const reviewItems = review.items;
+  const alerts = [...review.alerts, ...(await runRules(caseRecord, extraction))];
   const similarCases = await findSimilarCases(extraction);
 
   return {message: linkedMessage, extraction, case: caseRecord, alerts, modelName, similarCases, threadContext, reviewItems};
