@@ -17,6 +17,7 @@ import {classifySkippedGmailRecovery, extractGmailBodyText, getGmailStatus} from
 import {importMessage} from '../services/messageImportService.js';
 import {reanalyzeMessage} from '../services/messageReanalysisService.js';
 import {getRuleScheduleStatus, runReplyOverdueRules, runRules} from '../services/ruleEngine.js';
+import {analyzeThreadAwareMessage} from '../services/threadContextService.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -397,7 +398,47 @@ async function main() {
         senderName: '品牌行銷部',
         text: 'Subject: CaseBee-P6B2D-R02｜短影音製作合作邀約與時程確認\n\n您好，我們想邀請您製作 3 支品牌短影音。預算：NT$ 30,000。初稿請於 2026 年 11 月 15 日前提交，預計 2026 年 11 月 25 日發布。請於 2026 年 10 月 20 日前回覆合作意願。',
       },
-      expected: {clientName: '品牌行銷', projectItem: '短影音', quoteAmount: 30000, expectedDeadline: '11/15', submissionDeadline: '11/15', publishDeadline: '11/25', nextAction: '回覆合作意願', intent: '合作邀請'},
+      expected: {clientName: '品牌行銷', projectItem: '短影音', quoteAmount: 30000, expectedDeadline: '11/15', submissionDeadline: '11/15', publishDeadline: '11/25', deliverables: [{name: '品牌短影音', quantity: 3, unit: '支'}], nextAction: '回覆合作意願', intent: '合作邀請'},
+    },
+    {
+      name: 'deliverables social images',
+      input: {
+        senderName: '慢慢選物',
+        text: '想委託 5 張社群圖片，預算 12000。',
+      },
+      expected: {clientName: '慢慢選物', projectItem: null, quoteAmount: 12000, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, deliverables: [{name: '社群圖片', quantity: 5, unit: '張'}], nextAction: null, intent: '詢價'},
+    },
+    {
+      name: 'deliverables brand article',
+      input: {
+        senderName: '禾日生活',
+        text: '需要 1 篇品牌文章，預算 8000。',
+      },
+      expected: {clientName: '禾日生活', projectItem: null, quoteAmount: 8000, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, deliverables: [{name: '品牌文章', quantity: 1, unit: '篇'}], nextAction: null, intent: '一般訊息'},
+    },
+    {
+      name: 'deliverables multiple items',
+      input: {
+        senderName: '日光製作',
+        text: '這次交付 2 支影片＋3 張封面，預算 30000。',
+      },
+      expected: {clientName: '日光製作', projectItem: '影片', quoteAmount: 30000, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, deliverables: [{name: '影片', quantity: 2, unit: '支'}, {name: '封面', quantity: 3, unit: '張'}], nextAction: null, intent: '一般訊息'},
+    },
+    {
+      name: 'deliverable without quantity',
+      input: {
+        senderName: '森川工作室',
+        text: '想委託品牌文章，預算 9000。',
+      },
+      expected: {clientName: '森川工作室', projectItem: null, quoteAmount: 9000, expectedDeadline: null, submissionDeadline: null, publishDeadline: null, deliverables: [{name: '品牌文章', quantity: null, unit: null}], nextAction: null, intent: '詢價'},
+    },
+    {
+      name: 'non-case numbers are not deliverables',
+      input: {
+        senderName: '系統通知',
+        text: '你的驗證碼是 123456，請在 10/20 前完成登入。',
+      },
+      expected: {clientName: '系統通知', projectItem: null, quoteAmount: null, expectedDeadline: '10/20', submissionDeadline: null, publishDeadline: null, deliverables: null, nextAction: null, intent: '一般訊息'},
     },
     {
       name: 'collaboration reply whether cooperate',
@@ -474,10 +515,46 @@ async function main() {
     assert(extraction.expectedDeadline === item.expected.expectedDeadline, `Expected ${item.name} expectedDeadline ${item.expected.expectedDeadline}, got ${extraction.expectedDeadline}.`);
     if ('submissionDeadline' in item.expected) assert(extraction.submissionDeadline === item.expected.submissionDeadline, `Expected ${item.name} submissionDeadline ${item.expected.submissionDeadline}, got ${extraction.submissionDeadline}.`);
     if ('publishDeadline' in item.expected) assert(extraction.publishDeadline === item.expected.publishDeadline, `Expected ${item.name} publishDeadline ${item.expected.publishDeadline}, got ${extraction.publishDeadline}.`);
+    if ('deliverables' in item.expected) assert(JSON.stringify(extraction.deliverables) === JSON.stringify(item.expected.deliverables), `Expected ${item.name} deliverables ${JSON.stringify(item.expected.deliverables)}, got ${JSON.stringify(extraction.deliverables)}.`);
     if ('nextAction' in item.expected) assert(extraction.nextAction === item.expected.nextAction, `Expected ${item.name} nextAction ${item.expected.nextAction}, got ${extraction.nextAction}.`);
     if ('requiredMaterials' in item.expected) assert(JSON.stringify(extraction.requiredMaterials) === JSON.stringify(item.expected.requiredMaterials), `Expected ${item.name} requiredMaterials ${JSON.stringify(item.expected.requiredMaterials)}, got ${JSON.stringify(extraction.requiredMaterials)}.`);
     assert(extraction.intent === item.expected.intent, `Expected ${item.name} intent ${item.expected.intent}, got ${extraction.intent}.`);
   }
+
+  const baseDeliverableCase = {
+    id: 'case-smoke-deliverables',
+    code: '#SMOKE-DELIVERABLES',
+    customerId: 'customer-smoke-deliverables',
+    customerName: '品牌行銷',
+    title: '品牌行銷',
+    platform: 'Gmail' as const,
+    status: '需求確認中' as const,
+    caseStage: 'inquiry' as const,
+    projectItem: '短影音',
+    quoteAmount: 30000,
+    expectedDeadline: null,
+    submissionDeadline: null,
+    publishDeadline: null,
+    deliverables: [{name: '品牌短影音', quantity: 3, unit: '支'}],
+    deliverablesSource: 'extracted' as const,
+    nextAction: null,
+    nextActionSource: null,
+    requiredMaterials: [],
+    providedMaterials: [],
+    summary: '合作邀請',
+    riskLevel: 'normal' as const,
+    missingFields: [],
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+  };
+  const addedDeliverable = await analyzeThreadAwareMessage({senderName: '品牌行銷', text: '另外追加 3 張封面。', existingCase: baseDeliverableCase, ragEnabled: false});
+  assert(JSON.stringify(addedDeliverable.result.extraction.deliverables) === JSON.stringify([{name: '品牌短影音', quantity: 3, unit: '支'}, {name: '封面', quantity: 3, unit: '張'}]), 'Expected new deliverable item to merge with existing deliverables.');
+  assert(addedDeliverable.result.fieldSources.deliverables === 'changed' && !addedDeliverable.result.needsHumanReview, 'Expected additive deliverable merge without human review.');
+  const changedQuantity = await analyzeThreadAwareMessage({senderName: '品牌行銷', text: '品牌短影音改成 5 支品牌短影音。', existingCase: baseDeliverableCase, ragEnabled: false});
+  assert(changedQuantity.result.conflictingFields.some((field) => field.field === 'deliverables') && changedQuantity.result.needsHumanReview, 'Expected deliverable quantity change to require human review.');
+  const userConfirmedCase = {...baseDeliverableCase, deliverables: [{name: '品牌短影音', quantity: 4, unit: '支'}], deliverablesSource: 'user_confirmed' as const};
+  const userConfirmedChange = await analyzeThreadAwareMessage({senderName: '品牌行銷', text: '品牌短影音改成 5 支品牌短影音。', existingCase: userConfirmedCase, ragEnabled: false});
+  assert(JSON.stringify(userConfirmedChange.result.extraction.deliverables) === JSON.stringify(userConfirmedCase.deliverables), 'Expected user-confirmed deliverables not to be overwritten by AI extraction.');
 
   const previousAiProvider = process.env.AI_PROVIDER;
   process.env.AI_PROVIDER = 'rule';

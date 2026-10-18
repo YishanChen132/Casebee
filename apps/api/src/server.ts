@@ -1,5 +1,6 @@
 import cors from 'cors';
 import express from 'express';
+import {normalizeDeliverables} from '@casebee/shared';
 import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
 import './config/env.js';
 import {checkDatabase} from './db/pool.js';
@@ -153,11 +154,13 @@ app.post('/api/cases/:id/restore', async (request, response) => {
 });
 
 app.patch('/api/cases/:id', async (request, response) => {
-  const payload = request.body as {status?: unknown; quoteAmount?: unknown; expectedDeadline?: unknown; summary?: unknown};
+  const payload = request.body as {status?: unknown; quoteAmount?: unknown; expectedDeadline?: unknown; deliverables?: unknown; summary?: unknown};
+  const normalizedDeliverables = payload.deliverables === undefined ? undefined : normalizeDeliverables(payload.deliverables);
   const hasInvalidPayload =
     (payload.status !== undefined && typeof payload.status !== 'string')
     || (payload.quoteAmount !== undefined && payload.quoteAmount !== null && typeof payload.quoteAmount !== 'number')
     || (payload.expectedDeadline !== undefined && payload.expectedDeadline !== null && typeof payload.expectedDeadline !== 'string')
+    || (payload.deliverables !== undefined && payload.deliverables !== null && normalizedDeliverables === null)
     || (payload.summary !== undefined && typeof payload.summary !== 'string');
 
   if (hasInvalidPayload) {
@@ -170,6 +173,7 @@ app.patch('/api/cases/:id', async (request, response) => {
       status: payload.status as never,
       quoteAmount: payload.quoteAmount as number | null | undefined,
       expectedDeadline: payload.expectedDeadline as string | null | undefined,
+      deliverables: payload.deliverables === undefined ? undefined : normalizedDeliverables,
       summary: payload.summary as string | undefined,
     });
     if (!item) {

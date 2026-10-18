@@ -31,6 +31,8 @@ export function extractionFromCase(caseRecord: CaseRecord): AiExtraction {
     expectedDeadline: caseRecord.expectedDeadline,
     submissionDeadline: caseRecord.submissionDeadline,
     publishDeadline: caseRecord.publishDeadline,
+    deliverables: caseRecord.deliverables,
+    deliverablesSource: caseRecord.deliverablesSource,
     nextAction: caseRecord.nextAction,
     nextActionSource: caseRecord.nextActionSource,
     requiredMaterials: caseRecord.requiredMaterials,
@@ -56,7 +58,7 @@ export function fieldHasValue(field: MissingFieldName, input: {extraction: AiExt
     case 'expected_deadline':
       return hasText(extraction.expectedDeadline) || hasText(caseRecord?.expectedDeadline);
     case 'deliverables':
-      return /一支|一篇|一張|一組|\d+\s*(張|支|頁|款)|交付|產出|deliverable|reels|影片|貼文|名片|logo|網站|官網|包裝|簡報|dm/i.test(text);
+      return (extraction.deliverables?.length ?? 0) > 0 || (caseRecord?.deliverables?.length ?? 0) > 0 || /一支|一篇|一張|一組|\d+\s*(張|支|頁|款)|交付|產出|deliverable|reels|影片|貼文|名片|logo|網站|官網|包裝|簡報|dm/i.test(text);
     case 'scope':
       return /範圍|頁數|張數|支數|包含|不包含|scope|改成|追加|一式|雙面/i.test(text);
     case 'usage_rights':

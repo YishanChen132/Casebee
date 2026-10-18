@@ -50,7 +50,7 @@ interface DetailedError {
 
 interface ThreadFixture {
   id: string;
-  existingCase: Pick<AiExtraction, 'clientName' | 'projectItem' | 'quoteAmount' | 'expectedDeadline' | 'submissionDeadline' | 'publishDeadline' | 'nextAction' | 'requiredMaterials' | 'providedMaterials' | 'intent' | 'caseStatus' | 'missingFields'> & {customerName: string};
+  existingCase: Pick<AiExtraction, 'clientName' | 'projectItem' | 'quoteAmount' | 'expectedDeadline' | 'submissionDeadline' | 'publishDeadline' | 'deliverables' | 'nextAction' | 'requiredMaterials' | 'providedMaterials' | 'intent' | 'caseStatus' | 'missingFields'> & {customerName: string};
   messages: Array<{senderName: string; text: string}>;
   expected: Pick<AiExtraction, 'clientName' | 'projectItem' | 'quoteAmount' | 'expectedDeadline' | 'submissionDeadline' | 'publishDeadline' | 'nextAction' | 'requiredMaterials' | 'intent'> & {
     inheritedFields: string[];
@@ -375,6 +375,8 @@ function makeCaseRecord(fixture: ThreadFixture): CaseRecord {
     expectedDeadline: fixture.existingCase.expectedDeadline,
     submissionDeadline: fixture.existingCase.submissionDeadline,
     publishDeadline: fixture.existingCase.publishDeadline,
+    deliverables: fixture.existingCase.deliverables ?? null,
+    deliverablesSource: fixture.existingCase.deliverables ? 'extracted' : null,
     nextAction: fixture.existingCase.nextAction ?? null,
     nextActionSource: fixture.existingCase.nextAction ? 'user_confirmed' : null,
     requiredMaterials: fixture.existingCase.requiredMaterials ?? [],

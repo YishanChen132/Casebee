@@ -134,6 +134,31 @@ export function normalizeMissingFields(fields: string[]): string[] {
 export type ReplyStatus = 'pending_reply' | 'replied' | 'no_reply_needed';
 export type ReplyStatusSource = 'system' | 'user';
 export type NextActionSource = 'extracted' | 'inferred' | 'user_confirmed';
+
+export interface Deliverable {
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+}
+
+export function normalizeDeliverables(value: unknown): Deliverable[] | null {
+  if (value === null || value === undefined) return null;
+  if (!Array.isArray(value)) return null;
+
+  const normalized = value.map((item) => {
+    if (!item || typeof item !== 'object') return null;
+    const record = item as Record<string, unknown>;
+    const name = typeof record.name === 'string' ? record.name.replace(/\s+/g, ' ').trim() : '';
+    const quantity = record.quantity === null ? null : record.quantity;
+    const unit = typeof record.unit === 'string' && record.unit.trim() ? record.unit.trim() : null;
+    if (!name) return null;
+    if (quantity !== null && (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0)) return null;
+    if (record.unit !== null && typeof record.unit !== 'string') return null;
+    return {name, quantity: quantity === null ? null : quantity, unit};
+  }).filter((item): item is Deliverable => Boolean(item));
+
+  return normalized.length === value.length ? normalized : null;
+}
 export type ExclusionSource = 'manual_message' | 'manual_case' | 'manual_non_case' | 'sender_rule' | 'system_auto_case' | 'legacy';
 
 export interface Customer {
@@ -173,6 +198,8 @@ export interface CaseRecord {
   expectedDeadline: string | null;
   submissionDeadline: string | null;
   publishDeadline: string | null;
+  deliverables: Deliverable[] | null;
+  deliverablesSource: NextActionSource | null;
   nextAction: string | null;
   nextActionSource: NextActionSource | null;
   requiredMaterials: string[];
@@ -264,6 +291,8 @@ export interface AiExtraction {
   expectedDeadline: string | null;
   submissionDeadline: string | null;
   publishDeadline: string | null;
+  deliverables: Deliverable[] | null;
+  deliverablesSource: NextActionSource | null;
   nextAction: string | null;
   nextActionSource: NextActionSource | null;
   requiredMaterials: string[];
@@ -275,7 +304,7 @@ export interface AiExtraction {
   suggestedReply: string;
 }
 
-export type ThreadAwareField = 'clientName' | 'projectItem' | 'quoteAmount' | 'expectedDeadline' | 'submissionDeadline' | 'publishDeadline' | 'nextAction' | 'requiredMaterials' | 'intent' | 'caseStatus' | 'missingFields';
+export type ThreadAwareField = 'clientName' | 'projectItem' | 'quoteAmount' | 'expectedDeadline' | 'submissionDeadline' | 'publishDeadline' | 'deliverables' | 'nextAction' | 'requiredMaterials' | 'intent' | 'caseStatus' | 'missingFields';
 
 export interface ThreadFieldConflict {
   field: ThreadAwareField;

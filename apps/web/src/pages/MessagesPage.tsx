@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import type {AiReviewDetail, AiReviewItem, BusinessProfile, BusinessRiskScore, CaseDetail, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
+import type {AiReviewDetail, AiReviewItem, BusinessProfile, BusinessRiskScore, CaseDetail, Deliverable, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
 import {enrichBusinessRisk, excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
@@ -36,9 +36,17 @@ function formatBackendText(text: string) {
 function formatReviewValue(value: unknown) {
   if (value === null || value === undefined || value === '') return '未填寫';
   if (typeof value === 'number') return `NT$ ${value.toLocaleString('zh-TW')}`;
-  if (Array.isArray(value)) return value.length > 0 ? value.map(String).join('、') : '無';
+  if (Array.isArray(value)) return value.length > 0 ? value.map((item) => typeof item === 'object' ? JSON.stringify(item) : String(item)).join('、') : '無';
   if (typeof value === 'object') return JSON.stringify(value);
   return displayText(String(value), '未填寫');
+}
+
+function formatDeliverable(item: Deliverable) {
+  return `${item.quantity ?? ''}${item.unit ?? ''}${item.quantity || item.unit ? ' ' : ''}${item.name}`.trim();
+}
+
+function formatDeliverables(value: Deliverable[] | null) {
+  return value === null ? '未擷取' : value.length > 0 ? value.map(formatDeliverable).join('、') : '無交付項目';
 }
 
 function buildMessageNextStep(input: {hasCase: boolean; missingFields: string[]; hasSuggestedReply: boolean; riskLevel?: string}) {
@@ -473,7 +481,13 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
     setReviewStatus('更新人工確認結果中...');
     try {
       const rawValue = manualReviewValues[item.id];
-      const value = action === 'edit' ? (item.field === 'quoteAmount' ? Number(rawValue) : rawValue) : undefined;
+      const value = action === 'edit'
+        ? item.field === 'quoteAmount'
+          ? Number(rawValue)
+          : item.field === 'deliverables'
+            ? JSON.parse(rawValue)
+            : rawValue
+        : undefined;
       await resolveReview(item.id, {action, value});
       await refreshSelectedReview();
       setReviewStatus(action === 'apply' ? '已採用新值並更新案件。' : action === 'keep' ? '已保留舊值。' : '已套用手動修改值。');
@@ -673,6 +687,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
               <div className="entity-grid">
                 <span>客戶名稱</span><strong>{displayText(visibleExtraction.clientName, '未擷取')}</strong>
                 <span>專案項目</span><strong>{displayText(visibleExtraction.projectItem, '未擷取')}</strong>
+                <span>交付項目</span><strong>{formatDeliverables(visibleExtraction.deliverables)}</strong>
                 <span>預算 / 報價金額</span><strong>{visibleExtraction.quoteAmount ? `$${visibleExtraction.quoteAmount.toLocaleString()}` : '未擷取'}</strong>
                 <span>預期到期時間</span><strong>{visibleExtraction.expectedDeadline ?? '未擷取'}</strong>
                 <span>需求目的</span><strong>{visibleExtraction.intent}</strong>
@@ -702,7 +717,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                         <div className="review-field-actions">
                           <button type="button" onClick={() => void handleResolveReview(item, 'apply')}>採用新值</button>
                           <button type="button" onClick={() => void handleResolveReview(item, 'keep')}>保留舊值</button>
-                          <input value={manualReviewValues[item.id] ?? ''} onChange={(event) => setManualReviewValues((current) => ({...current, [item.id]: event.target.value}))} placeholder="手動修改值" />
+                          <input value={manualReviewValues[item.id] ?? ''} onChange={(event) => setManualReviewValues((current) => ({...current, [item.id]: event.target.value}))} placeholder={item.field === 'deliverables' ? '[{"name":"品牌短影音","quantity":3,"unit":"支"}]' : '手動修改值'} />
                           <button type="button" onClick={() => void handleResolveReview(item, 'edit')} disabled={!manualReviewValues[item.id]?.trim()}>套用修改</button>
                         </div>
                       ) : null}

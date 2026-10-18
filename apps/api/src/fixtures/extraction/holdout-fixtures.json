@@ -4,7 +4,7 @@
     "category": "collaboration_invite",
     "senderName": "聲浪文化 Tina",
     "text": "Subject: 合作邀約\n\n我們是聲浪文化，想邀請你協助一支 Reels 宣傳 Podcast 新節目，預計 12/05 上線，預算還在確認。",
-    "expected": {"clientName": "聲浪文化", "projectItem": "Reels", "quoteAmount": null, "expectedDeadline": "12/05", "publishDeadline": "12/05", "intent": "合作邀請", "missingFields": ["quote_amount", "usage_rights", "revision_scope", "deliverables"]}
+    "expected": {"clientName": "聲浪文化", "projectItem": "Reels", "quoteAmount": null, "expectedDeadline": "12/05", "publishDeadline": "12/05", "intent": "合作邀請", "missingFields": ["quote_amount", "usage_rights", "revision_scope"]}
   },
   {
     "id": "holdout-quote-dm-002",

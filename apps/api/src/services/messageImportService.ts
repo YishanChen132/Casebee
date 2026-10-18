@@ -28,6 +28,10 @@ function caseSafeExtraction(extraction: AiExtraction, existingCase: CaseRecord |
   if (threadContext.conflictingFields.some((conflict) => conflict.field === 'publishDeadline')) {
     safe.publishDeadline = existingCase.publishDeadline;
   }
+  if (threadContext.conflictingFields.some((conflict) => conflict.field === 'deliverables')) {
+    safe.deliverables = existingCase.deliverables;
+    safe.deliverablesSource = existingCase.deliverablesSource;
+  }
   return safe;
 }
 

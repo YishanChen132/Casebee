@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {normalizeDeliverables} from '@casebee/shared';
 import type {AiReviewHistoryItem, AiReviewItem, ThreadAwareField} from '@casebee/shared';
 import {pool} from '../db/pool.js';
 
@@ -71,6 +72,7 @@ function columnForField(field: ThreadAwareField) {
     submissionDeadline: 'submission_deadline',
     publishDeadline: 'publish_deadline',
     nextAction: 'next_action',
+    deliverables: 'deliverables',
     caseStatus: 'status',
     missingFields: 'missing_fields',
   };
@@ -88,13 +90,22 @@ export async function resolveReviewItem(id: string, action: 'apply' | 'keep' | '
   const suggestedValue = row.suggested_value;
   const finalValue = action === 'apply' ? suggestedValue : action === 'edit' ? manualValue : previousValue;
   const column = action === 'keep' ? null : columnForField(field);
+  if (field === 'deliverables' && finalValue !== null && normalizeDeliverables(finalValue) === null) {
+    throw new Error('Invalid deliverables review value');
+  }
 
   if (column) {
     if (field === 'missingFields') {
       await pool.query(`UPDATE cases SET ${column} = $2::jsonb, updated_at = now() WHERE id = $1`, [caseId, jsonValue(finalValue)]);
+    } else if (field === 'deliverables') {
+      await pool.query(`UPDATE cases SET ${column} = $2::jsonb, deliverables_source = 'user_confirmed', updated_at = now() WHERE id = $1`, [caseId, jsonValue(normalizeDeliverables(finalValue))]);
     } else {
       await pool.query(`UPDATE cases SET ${column} = $2, updated_at = now() WHERE id = $1`, [caseId, finalValue]);
     }
+  }
+
+  if (field === 'deliverables' && action === 'keep') {
+    await pool.query("UPDATE cases SET deliverables_source = 'user_confirmed' WHERE id = $1", [caseId]);
   }
 
   const status = action === 'apply' ? 'applied' : action === 'keep' ? 'kept' : 'edited';

@@ -1,8 +1,9 @@
-import type {AiExtraction, CaseRecord, MessageEvent, ThreadAwareExtractionResult, ThreadAwareField, ThreadFieldConflict} from '@casebee/shared';
+import {normalizeDeliverables} from '@casebee/shared';
+import type {AiExtraction, CaseRecord, Deliverable, MessageEvent, ThreadAwareExtractionResult, ThreadAwareField, ThreadFieldConflict} from '@casebee/shared';
 import {analyzeMessage} from './aiService.js';
 
-const comparableFields: ThreadAwareField[] = ['clientName', 'projectItem', 'quoteAmount', 'expectedDeadline', 'submissionDeadline', 'publishDeadline'];
-const criticalFields = new Set<ThreadAwareField>(['projectItem', 'quoteAmount', 'expectedDeadline', 'submissionDeadline', 'publishDeadline']);
+const comparableFields: ThreadAwareField[] = ['clientName', 'projectItem', 'quoteAmount', 'expectedDeadline', 'submissionDeadline', 'publishDeadline', 'deliverables'];
+const criticalFields = new Set<ThreadAwareField>(['projectItem', 'quoteAmount', 'expectedDeadline', 'submissionDeadline', 'publishDeadline', 'deliverables']);
 
 function extractionFromCase(existingCase: CaseRecord): AiExtraction {
   return {
@@ -12,6 +13,8 @@ function extractionFromCase(existingCase: CaseRecord): AiExtraction {
     expectedDeadline: existingCase.expectedDeadline,
     submissionDeadline: existingCase.submissionDeadline,
     publishDeadline: existingCase.publishDeadline,
+    deliverables: existingCase.deliverables,
+    deliverablesSource: existingCase.deliverablesSource,
     nextAction: existingCase.nextAction,
     nextActionSource: existingCase.nextActionSource,
     requiredMaterials: existingCase.requiredMaterials,
@@ -29,10 +32,48 @@ function normalize(value: unknown) {
 }
 
 function hasValue(value: unknown) {
+  if (Array.isArray(value)) return value.length > 0;
   return value !== null && value !== undefined && value !== '';
 }
 
+function deliverableKey(item: Deliverable) {
+  return item.name.replace(/\s+/g, '').toLowerCase();
+}
+
+function sameDeliverable(a: Deliverable, b: Deliverable) {
+  return deliverableKey(a) === deliverableKey(b) && a.quantity === b.quantity && normalize(a.unit) === normalize(b.unit);
+}
+
+function mergeDeliverables(existing: Deliverable[] | null, current: Deliverable[] | null) {
+  const existingItems = normalizeDeliverables(existing) ?? [];
+  const currentItems = normalizeDeliverables(current) ?? [];
+  const merged = [...existingItems];
+  const changed: Deliverable[] = [];
+  const conflicts: ThreadFieldConflict[] = [];
+
+  for (const item of currentItems) {
+    const index = merged.findIndex((candidate) => deliverableKey(candidate) === deliverableKey(item));
+    if (index === -1) {
+      merged.push(item);
+      changed.push(item);
+      continue;
+    }
+    if (!sameDeliverable(merged[index], item)) {
+      conflicts.push({field: 'deliverables', existing: merged[index], extracted: item, reason: 'Current message changes an existing deliverable quantity or unit.'});
+      merged[index] = item;
+    }
+  }
+
+  return {merged: merged.length > 0 ? merged : null, changed, conflicts};
+}
+
 function compatibleValue(field: ThreadAwareField, existing: unknown, current: unknown) {
+  if (field === 'deliverables') {
+    if (existing === null || current === null) return existing === current;
+    const existingItems = normalizeDeliverables(existing) ?? [];
+    const currentItems = normalizeDeliverables(current) ?? [];
+    return existingItems.length === currentItems.length && existingItems.every((item) => currentItems.some((candidate) => sameDeliverable(item, candidate)));
+  }
   if (field !== 'projectItem' || typeof existing !== 'string' || typeof current !== 'string') {
     return normalize(existing) === normalize(current);
   }
@@ -57,6 +98,7 @@ function mergeMissingFields(extraction: AiExtraction) {
   if (extraction.expectedDeadline) missing.delete('expected_deadline');
   if (extraction.submissionDeadline) missing.delete('submission_deadline');
   if (extraction.publishDeadline) missing.delete('publish_deadline');
+  if ((extraction.deliverables?.length ?? 0) > 0) missing.delete('deliverables');
   if (extraction.nextAction) missing.delete('next_action');
   if (extraction.requiredMaterials.length > 0) missing.delete('required_materials');
   return Array.from(missing);
@@ -82,6 +124,7 @@ function buildFieldConfidence(extraction: AiExtraction, result: ThreadAwareExtra
     expectedDeadline: result.conflictingFields.some((field) => field.field === 'expectedDeadline') ? 0.45 : extraction.expectedDeadline ? 0.86 : 0.5,
     submissionDeadline: result.conflictingFields.some((field) => field.field === 'submissionDeadline') ? 0.45 : extraction.submissionDeadline ? 0.86 : 0.5,
     publishDeadline: result.conflictingFields.some((field) => field.field === 'publishDeadline') ? 0.45 : extraction.publishDeadline ? 0.86 : 0.5,
+    deliverables: result.conflictingFields.some((field) => field.field === 'deliverables') ? 0.45 : (extraction.deliverables?.length ?? 0) > 0 ? 0.86 : 0.5,
     nextAction: extraction.nextAction ? 0.78 : 0.5,
     requiredMaterials: extraction.requiredMaterials.length > 0 ? 0.78 : 0.5,
     intent: extraction.intent ? 0.82 : 0.35,
@@ -110,6 +153,59 @@ export async function analyzeThreadAwareMessage(input: {senderName: string; text
     }
 
     const existingValue = existingExtraction[field];
+
+    if (field === 'deliverables') {
+      const currentDeliverables = normalizeDeliverables(currentValue);
+      const existingDeliverables = normalizeDeliverables(existingValue);
+      if (currentDeliverables === null || compatibleValue(field, existingDeliverables, currentDeliverables)) {
+        finalExtraction.deliverables = existingDeliverables;
+        finalExtraction.deliverablesSource = existingExtraction.deliverablesSource;
+        if (existingDeliverables !== null || existingExtraction.deliverablesSource === 'user_confirmed') {
+          inheritedFields.deliverables = existingDeliverables;
+          fieldSources.deliverables = 'inherited';
+        }
+        continue;
+      }
+      if (existingExtraction.deliverablesSource === 'user_confirmed') {
+        finalExtraction.deliverables = existingDeliverables;
+        finalExtraction.deliverablesSource = existingExtraction.deliverablesSource;
+        changedFields.deliverables = currentDeliverables;
+        fieldSources.deliverables = 'conflict';
+        conflictingFields.push({field, existing: existingDeliverables, extracted: currentDeliverables, reason: 'Existing deliverables were user confirmed.'});
+        continue;
+      }
+      if (!hasValue(currentDeliverables) && hasValue(existingDeliverables)) {
+        finalExtraction.deliverables = existingDeliverables;
+        finalExtraction.deliverablesSource = existingExtraction.deliverablesSource;
+        inheritedFields.deliverables = existingDeliverables;
+        fieldSources.deliverables = 'inherited';
+      } else if (hasValue(currentDeliverables) && !hasValue(existingDeliverables)) {
+        changedFields.deliverables = currentDeliverables;
+        fieldSources.deliverables = 'changed';
+      } else if (hasValue(currentDeliverables) && hasValue(existingDeliverables)) {
+        const deliverableMerge = mergeDeliverables(existingDeliverables, currentDeliverables);
+        const ambiguous = deliverableMerge.changed.length > 0 && !/另外|新增|追加|加做|再加/.test(input.text);
+        if (deliverableMerge.conflicts.length > 0 || ambiguous) {
+          finalExtraction.deliverables = existingDeliverables;
+          finalExtraction.deliverablesSource = existingExtraction.deliverablesSource;
+          changedFields.deliverables = deliverableMerge.merged;
+          fieldSources.deliverables = 'conflict';
+          conflictingFields.push({field, existing: existingDeliverables, extracted: deliverableMerge.merged, reason: ambiguous ? 'Unclear whether deliverables replace or extend existing scope.' : 'Current message changes deliverable quantity or unit.'});
+        } else if (deliverableMerge.changed.length > 0) {
+          finalExtraction.deliverables = deliverableMerge.merged;
+          finalExtraction.deliverablesSource = currentExtraction.deliverablesSource;
+          changedFields.deliverables = deliverableMerge.merged;
+          fieldSources.deliverables = 'changed';
+        } else {
+          finalExtraction.deliverables = existingDeliverables;
+          finalExtraction.deliverablesSource = existingExtraction.deliverablesSource;
+          inheritedFields.deliverables = existingDeliverables;
+          fieldSources.deliverables = 'inherited';
+        }
+      }
+      continue;
+    }
+
     if (!hasValue(currentValue) && hasValue(existingValue)) {
       finalExtraction[field] = existingValue as never;
       inheritedFields[field] = existingValue as never;

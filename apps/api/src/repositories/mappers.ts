@@ -1,4 +1,4 @@
-import {mapCaseStatusToStage, normalizeMissingFields} from '@casebee/shared';
+import {mapCaseStatusToStage, normalizeDeliverables, normalizeMissingFields} from '@casebee/shared';
 import type {Alert, CaseRecord, Customer, MessageEvent} from '@casebee/shared';
 
 export function mapCustomer(row: Record<string, unknown>): Customer {
@@ -26,6 +26,8 @@ export function mapCase(row: Record<string, unknown>): CaseRecord {
     expectedDeadline: row.expected_deadline === null ? null : String(row.expected_deadline),
     submissionDeadline: row.submission_deadline === null || row.submission_deadline === undefined ? null : String(row.submission_deadline),
     publishDeadline: row.publish_deadline === null || row.publish_deadline === undefined ? null : String(row.publish_deadline),
+    deliverables: normalizeDeliverables(row.deliverables),
+    deliverablesSource: row.deliverables_source === null || row.deliverables_source === undefined ? null : row.deliverables_source as CaseRecord['deliverablesSource'],
     nextAction: row.next_action === null || row.next_action === undefined ? null : String(row.next_action),
     nextActionSource: row.next_action_source === null || row.next_action_source === undefined ? null : row.next_action_source as CaseRecord['nextActionSource'],
     requiredMaterials: Array.isArray(row.required_materials) ? row.required_materials.map(String) : [],

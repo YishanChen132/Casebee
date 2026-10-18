@@ -9,7 +9,7 @@ const allowedStatuses: CaseStatus[] = ['潛在詢問', '需求確認中', '已�
 
 const extractionSystemPrompt = `You extract structured case-management data from freelancer client messages.
 Return only valid JSON with these keys:
-clientName, projectItem, quoteAmount, expectedDeadline, submissionDeadline, publishDeadline, nextAction, nextActionSource, requiredMaterials, providedMaterials, intent, caseStatus, missingFields, summary, suggestedReply.
+clientName, projectItem, quoteAmount, expectedDeadline, submissionDeadline, publishDeadline, deliverables, deliverablesSource, nextAction, nextActionSource, requiredMaterials, providedMaterials, intent, caseStatus, missingFields, summary, suggestedReply.
 Use Traditional Chinese for summary and suggestedReply.
 Perform the weak-field decisions explicitly in this order without adding extra model calls:
 1. intent: identify the main semantic event of this message, not just keyword presence.
@@ -18,6 +18,7 @@ Perform the weak-field decisions explicitly in this order without adding extra m
 Prefer the company/brand name for clientName, not a sentence such as "我是某某團隊".
 Extract quoteAmount only when a real budget/fee/quote amount is mentioned; do not treat years or dates as amounts.
 Extract expectedDeadline as the next closest key deadline. Use submissionDeadline for draft/script/material/final delivery to client. Use publishDeadline for public launch/posting/release/campaign dates. Do not infer typed deadlines when the text only says a generic completion date.
+Extract deliverables only from explicit current-message wording, as objects with name, quantity, unit. Use quantity null when no quantity is stated. Do not infer deliverables from budget or similar cases.
 Use nextActionSource as extracted only when the message explicitly asks an action, inferred when derived from stage rules, or null.
 requiredMaterials lists only materials still needed from the client. providedMaterials lists materials explicitly already provided.
 caseStatus must be one of: 潛在詢問, 需求確認中, 已報價, 等待回覆, 已確認合作, 進行中, 等待素材, 待修改, 待交付, 已完成, 已流失.
@@ -47,6 +48,8 @@ function normalizeExtraction(raw: Record<string, unknown>, fallback: AiExtractio
     expectedDeadline: typeof raw.expectedDeadline === 'string' ? raw.expectedDeadline : fallback.expectedDeadline,
     submissionDeadline: typeof raw.submissionDeadline === 'string' ? raw.submissionDeadline : fallback.submissionDeadline,
     publishDeadline: typeof raw.publishDeadline === 'string' ? raw.publishDeadline : fallback.publishDeadline,
+    deliverables: fallback.deliverables,
+    deliverablesSource: fallback.deliverablesSource,
     nextAction: typeof raw.nextAction === 'string' ? raw.nextAction : fallback.nextAction,
     nextActionSource: raw.nextActionSource === 'extracted' || raw.nextActionSource === 'inferred' || raw.nextActionSource === 'user_confirmed' ? raw.nextActionSource : fallback.nextActionSource,
     requiredMaterials,

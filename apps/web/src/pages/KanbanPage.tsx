@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
-import type {CaseDetail, CaseRecord, CaseStatus} from '@casebee/shared';
+import {normalizeDeliverables} from '@casebee/shared';
+import type {CaseDetail, CaseRecord, CaseStatus, Deliverable} from '@casebee/shared';
 import {enrichBusinessRisk, getCaseDetail, getCases, markCaseNonCase, resolveAlert, updateCase, updateCaseStatus} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
@@ -49,6 +50,14 @@ function formatMissingField(field: string) {
   return missingFieldLabels[field] ?? field;
 }
 
+function formatDeliverable(item: Deliverable) {
+  return `${item.quantity ?? ''}${item.unit ?? ''}${item.quantity || item.unit ? ' ' : ''}${item.name}`.trim();
+}
+
+function formatDeliverables(value: Deliverable[] | null) {
+  return value === null ? '未填' : value.length > 0 ? value.map(formatDeliverable).join('、') : '無交付項目';
+}
+
 function formatBackendText(text: string) {
   return Object.entries(missingFieldLabels).reduce((current, [field, label]) => current.replaceAll(field, label), text);
 }
@@ -87,6 +96,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
   const [editStatus, setEditStatus] = useState<CaseStatus>('潛在詢問');
   const [editQuoteAmount, setEditQuoteAmount] = useState('');
   const [editExpectedDeadline, setEditExpectedDeadline] = useState('');
+  const [editDeliverables, setEditDeliverables] = useState('');
   const [editSummary, setEditSummary] = useState('');
   const [saveMessage, setSaveMessage] = useState('');
   const [businessRiskMessage, setBusinessRiskMessage] = useState('');
@@ -125,6 +135,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
     setEditStatus(caseDetail.case.status);
     setEditQuoteAmount(caseDetail.case.quoteAmount === null ? '' : String(caseDetail.case.quoteAmount));
     setEditExpectedDeadline(caseDetail.case.expectedDeadline ?? '');
+    setEditDeliverables(caseDetail.case.deliverables ? JSON.stringify(caseDetail.case.deliverables, null, 2) : '');
     setEditSummary(displayText(caseDetail.case.summary, '', {preserveLines: true}));
     setSaveMessage('');
     setBusinessRiskMessage('');
@@ -223,6 +234,18 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
       setSaveMessage('報價金額需為 0 以上數字。');
       return;
     }
+    let deliverables: Deliverable[] | null = null;
+    if (editDeliverables.trim()) {
+      try {
+        deliverables = normalizeDeliverables(JSON.parse(editDeliverables));
+      } catch {
+        deliverables = null;
+      }
+      if (deliverables === null) {
+        setSaveMessage('交付項目需為 JSON array，例如 [{"name":"品牌短影音","quantity":3,"unit":"支"}]。');
+        return;
+      }
+    }
 
     setIsSavingCase(true);
     setSaveMessage('儲存中...');
@@ -232,6 +255,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
         status: editStatus,
         quoteAmount,
         expectedDeadline: editExpectedDeadline.trim() || null,
+        ...(editDeliverables !== (caseDetail.case.deliverables ? JSON.stringify(caseDetail.case.deliverables, null, 2) : '') ? {deliverables} : {}),
         summary: editSummary.trim(),
       });
       setCases((current) => current.map((item) => (item.id === updatedCase.id ? updatedCase : item)));
@@ -366,6 +390,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                   <div className="detail-grid">
                     <span>客戶</span><strong>{displayText(caseDetail.case.customerName, '未命名案件')}</strong>
                     <span>專案</span><strong>{displayText(caseDetail.case.projectItem, '待釐清需求')}</strong>
+                    <span>交付項目</span><strong>{formatDeliverables(caseDetail.case.deliverables)}</strong>
                     <span>來源</span><strong>{caseDetail.case.platform}</strong>
                     <span>狀態</span><strong>{caseDetail.case.status}</strong>
                     <span>報價</span><strong>{formatMoney(caseDetail.case.quoteAmount)}</strong>
@@ -404,6 +429,10 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                   <label>
                     預期到期時間
                     <input value={editExpectedDeadline} onChange={(event) => setEditExpectedDeadline(event.target.value)} placeholder="例如 2026-09-15 或 下週五" />
+                  </label>
+                  <label>
+                    交付項目 JSON
+                    <textarea value={editDeliverables} onChange={(event) => setEditDeliverables(event.target.value)} placeholder='[{"name":"品牌短影音","quantity":3,"unit":"支"}]' />
                   </label>
                   <label>
                     案件摘要
@@ -452,6 +481,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                   {caseDetail.aiExtractions.length > 0 ? caseDetail.aiExtractions.map((extraction, index) => (
                     <article key={`${extraction.intent}-${index}`} className="detail-card">
                       <strong>{extraction.intent}</strong>
+                      <p>交付項目：{formatDeliverables(extraction.deliverables)}</p>
                       <p style={{whiteSpace: 'pre-line'}}>{displayText(extraction.summary, '尚無摘要', {preserveLines: true})}</p>
                       <blockquote>{displayText(extraction.suggestedReply, '', {preserveLines: true})}</blockquote>
                     </article>

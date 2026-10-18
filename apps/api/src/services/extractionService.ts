@@ -1,5 +1,5 @@
 import {normalizeMissingFields} from '@casebee/shared';
-import type {AiExtraction, CaseStatus, RagExample} from '@casebee/shared';
+import type {AiExtraction, CaseStatus, Deliverable, RagExample} from '@casebee/shared';
 import {inferCustomerName} from './customerNameInference.js';
 import type {MessageClassification} from './messageClassifier.js';
 import type {PreprocessedEmail} from './emailPreprocessor.js';
@@ -184,7 +184,49 @@ function extractProjectItem(text: string) {
   return keyword ? (projectNormalization[keyword] ?? keyword) : null;
 }
 
-function mergeMissingFields(input: {baseFields: string[]; projectItem: string | null; quoteAmount: number | null; expectedDeadline: string | null; intent: string; sourceText: string; profile: ExtractionProfile}) {
+const deliverableNamePattern = '(?:品牌短影音|短影音|社群圖片|社群貼文|IG 貼文|品牌文章|文章|封面|影片|Reels|Instagram Reels|Banner|簡報|DM|Logo|名片)';
+const quantityPattern = '(\\d{1,2}|一|二|兩|三|四|五|六|七|八|九|十)';
+const deliverableUnits = '(支|張|篇|則|款|頁|組)';
+const chineseQuantityMap: Record<string, number> = {一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10};
+
+function parseQuantity(raw: string) {
+  return chineseQuantityMap[raw] ?? Number(raw);
+}
+
+function normalizeDeliverableName(raw: string) {
+  return raw.replace(/^(?:的|個|份)/, '').replace(/[，,。；;\s]+$/g, '').trim();
+}
+
+function appendDeliverable(items: Deliverable[], item: Deliverable) {
+  const existing = items.find((current) => current.name.toLowerCase() === item.name.toLowerCase());
+  if (existing) {
+    existing.quantity = item.quantity;
+    existing.unit = item.unit;
+    return;
+  }
+  items.push(item);
+}
+
+function extractDeliverables(text: string): Deliverable[] | null {
+  const source = stripMailSubject(text).split(/[。；;，,\n]/).filter((clause) => !/不需要|不包含|不製作|不用|取消|移除|驗證碼|驗證通知|電子報|公告/.test(clause)).join('。');
+  const deliverables: Deliverable[] = [];
+  const quantified = new RegExp(`(?<![\\d./])${quantityPattern}\\s*${deliverableUnits}\\s*(${deliverableNamePattern})`, 'gi');
+  for (const match of source.matchAll(quantified)) {
+    const quantity = match[1] ? parseQuantity(match[1]) : null;
+    const unit = match[2] ?? null;
+    const name = normalizeDeliverableName(match[3] ?? '');
+    if (name && quantity !== null && Number.isFinite(quantity)) appendDeliverable(deliverables, {name, quantity, unit});
+  }
+
+  const unquantified = source.match(new RegExp(`(?:製作|協助|需要|委託|合作形式|交付項目|產出)[^。；;\n]{0,8}?(${deliverableNamePattern})`, 'i'))?.[1];
+  if (deliverables.length === 0 && unquantified) {
+    appendDeliverable(deliverables, {name: normalizeDeliverableName(unquantified), quantity: null, unit: null});
+  }
+
+  return deliverables.length > 0 ? deliverables : null;
+}
+
+function mergeMissingFields(input: {baseFields: string[]; projectItem: string | null; quoteAmount: number | null; expectedDeadline: string | null; deliverables: Deliverable[] | null; intent: string; sourceText: string; profile: ExtractionProfile}) {
   if (input.intent === '確認合作' || input.intent === '取消合作' || input.intent === '完成結案') {
     return input.intent === '取消合作' || input.intent === '完成結案' ? [] : input.baseFields;
   }
@@ -194,7 +236,7 @@ function mergeMissingFields(input: {baseFields: string[]; projectItem: string | 
   const fields = new Set<string>(input.baseFields);
   if (input.intent === '合作邀請') {
     if (!input.projectItem || input.projectItem === '品牌合作') fields.add('project_item');
-    fields.add('deliverables');
+    if (!input.deliverables || input.deliverables.length === 0) fields.add('deliverables');
     fields.add('usage_rights');
     if (input.profile === 'legacy' || (input.projectItem && input.projectItem !== '品牌合作')) fields.add('revision_scope');
   }
@@ -211,7 +253,7 @@ function mergeMissingFields(input: {baseFields: string[]; projectItem: string | 
       fields.add('revision_scope');
     }
     if (input.intent === '一般訊息' && /授權|使用範圍|使用\s*\d+\s*個月/.test(input.sourceText)) {
-      fields.add('deliverables');
+      if (!input.deliverables || input.deliverables.length === 0) fields.add('deliverables');
       fields.add('revision_scope');
     }
   }
@@ -468,6 +510,7 @@ export function extractMessage(input: {senderName: string; text: string; prepare
   const sourceText = input.prepared?.cleanText ?? input.text;
   const clientName = inferCustomerName({senderName: input.senderName, text: sourceText});
   const projectItem = extractProjectItem(sourceText);
+  const deliverables = extractDeliverables(sourceText);
   const quoteAmount = extractAmount(sourceText);
   const submissionDeadline = extractTypedDeadline(sourceText, 'submission', input.receivedAt);
   const publishDeadline = extractTypedDeadline(sourceText, 'publish', input.receivedAt);
@@ -487,7 +530,7 @@ export function extractMessage(input: {senderName: string; text: string; prepare
     /請提供.*(素材|圖片|連結|brief|文案|Logo|產品|樣品)|待提供|等待.*素材|補.*素材|缺.*素材/.test(sourceText) && requiredMaterials.length === 0 ? 'required_materials' : null,
     profile === 'legacy' && !next.nextAction && ['已確認合作', '進行中', '等待素材', '待修改', '待交付'].includes(caseStatus) ? 'next_action' : null,
   ].filter((field): field is string => Boolean(field));
-  const missingFields = mergeMissingFields({baseFields: baseMissingFields, projectItem, quoteAmount, expectedDeadline, intent, sourceText, profile});
+  const missingFields = mergeMissingFields({baseFields: baseMissingFields, projectItem, quoteAmount, expectedDeadline, deliverables, intent, sourceText, profile});
 
   return {
     clientName,
@@ -496,6 +539,8 @@ export function extractMessage(input: {senderName: string; text: string; prepare
     expectedDeadline,
     submissionDeadline,
     publishDeadline,
+    deliverables,
+    deliverablesSource: deliverables && deliverables.length > 0 ? 'extracted' : null,
     nextAction: next.nextAction,
     nextActionSource: next.nextActionSource,
     requiredMaterials,

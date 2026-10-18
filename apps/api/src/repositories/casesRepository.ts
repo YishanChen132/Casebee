@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {normalizeMissingFields} from '@casebee/shared';
+import {normalizeDeliverables, normalizeMissingFields} from '@casebee/shared';
 import type {AiExtraction, Alert, CaseDetail, CaseRecord, Customer, Platform} from '@casebee/shared';
 import {pool} from '../db/pool.js';
 import {findSimilarCases} from '../services/ragService.js';
@@ -31,6 +31,8 @@ function mapAiExtraction(row: Record<string, unknown>): AiExtraction {
     expectedDeadline: row.expected_deadline ? String(row.expected_deadline) : null,
     submissionDeadline: row.submission_deadline ? String(row.submission_deadline) : null,
     publishDeadline: row.publish_deadline ? String(row.publish_deadline) : null,
+    deliverables: normalizeDeliverables(row.deliverables),
+    deliverablesSource: row.deliverables_source ? row.deliverables_source as AiExtraction['deliverablesSource'] : null,
     nextAction: row.next_action ? String(row.next_action) : null,
     nextActionSource: row.next_action_source ? row.next_action_source as AiExtraction['nextActionSource'] : null,
     requiredMaterials: Array.isArray(row.required_materials) ? row.required_materials.map(String) : [],
@@ -51,6 +53,8 @@ function extractionFromCase(item: CaseRecord): AiExtraction {
     expectedDeadline: item.expectedDeadline,
     submissionDeadline: item.submissionDeadline,
     publishDeadline: item.publishDeadline,
+    deliverables: item.deliverables,
+    deliverablesSource: item.deliverablesSource,
     nextAction: item.nextAction,
     nextActionSource: item.nextActionSource,
     requiredMaterials: item.requiredMaterials,
@@ -215,8 +219,8 @@ export async function createCaseFromExtraction(input: {customer: Customer; platf
   const riskLevel = input.extraction.missingFields.length > 0 ? 'warning' : 'normal';
 
   const result = await pool.query(
-    `INSERT INTO cases (id, code, customer_id, customer_name, title, platform, status, project_item, quote_amount, expected_deadline, submission_deadline, publish_deadline, next_action, next_action_source, required_materials, provided_materials, summary, risk_level, missing_fields)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16::jsonb, $17, $18, $19::jsonb)
+    `INSERT INTO cases (id, code, customer_id, customer_name, title, platform, status, project_item, quote_amount, expected_deadline, submission_deadline, publish_deadline, deliverables, deliverables_source, next_action, next_action_source, required_materials, provided_materials, summary, risk_level, missing_fields)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17::jsonb, $18::jsonb, $19, $20, $21::jsonb)
       RETURNING *`,
     [
       id,
@@ -231,6 +235,8 @@ export async function createCaseFromExtraction(input: {customer: Customer; platf
       input.extraction.expectedDeadline,
       input.extraction.submissionDeadline,
       input.extraction.publishDeadline,
+      input.extraction.deliverables === null ? null : JSON.stringify(normalizeDeliverables(input.extraction.deliverables)),
+      input.extraction.deliverablesSource,
       input.extraction.nextAction,
       input.extraction.nextActionSource,
       JSON.stringify(input.extraction.requiredMaterials),
@@ -264,7 +270,7 @@ async function syncCaseMissingFields(caseRecord: CaseRecord) {
   return updateCaseMissingFields(caseRecord.id, missingFields);
 }
 
-export async function updateCaseFields(caseId: string, input: {status?: CaseRecord['status']; quoteAmount?: number | null; expectedDeadline?: string | null; summary?: string}) {
+export async function updateCaseFields(caseId: string, input: {status?: CaseRecord['status']; quoteAmount?: number | null; expectedDeadline?: string | null; deliverables?: CaseRecord['deliverables']; summary?: string}) {
   if (input.status && !validCaseStatuses.includes(input.status)) {
     throw new Error('Invalid case status');
   }
@@ -289,6 +295,10 @@ export async function updateCaseFields(caseId: string, input: {status?: CaseReco
   }
   if (input.expectedDeadline !== undefined) {
     addUpdate('expected_deadline', input.expectedDeadline);
+  }
+  if (input.deliverables !== undefined) {
+    addUpdate('deliverables', input.deliverables === null ? null : JSON.stringify(normalizeDeliverables(input.deliverables)));
+    addUpdate('deliverables_source', 'user_confirmed');
   }
   if (input.summary !== undefined) {
     addUpdate('summary', input.summary);
@@ -327,18 +337,20 @@ export async function updateCaseFromThreadExtraction(caseId: string, extraction:
           expected_deadline = $4,
           submission_deadline = $5,
           publish_deadline = $6,
-          next_action = $7,
-          next_action_source = $8,
-          required_materials = $9::jsonb,
-          provided_materials = $10::jsonb,
-          summary = $11,
-          risk_level = $12,
-          missing_fields = $13::jsonb,
-          status = $14,
+          deliverables = CASE WHEN deliverables_source = 'user_confirmed' THEN deliverables ELSE $7::jsonb END,
+          deliverables_source = CASE WHEN deliverables_source = 'user_confirmed' THEN deliverables_source ELSE $8 END,
+          next_action = $9,
+          next_action_source = $10,
+          required_materials = $11::jsonb,
+          provided_materials = $12::jsonb,
+          summary = $13,
+          risk_level = $14,
+          missing_fields = $15::jsonb,
+          status = $16,
           updated_at = now()
       WHERE id = $1 AND excluded_at IS NULL
       RETURNING *`,
-    [caseId, projectItem, extraction.quoteAmount, extraction.expectedDeadline, extraction.submissionDeadline, extraction.publishDeadline, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus],
+    [caseId, projectItem, extraction.quoteAmount, extraction.expectedDeadline, extraction.submissionDeadline, extraction.publishDeadline, extraction.deliverables === null ? null : JSON.stringify(normalizeDeliverables(extraction.deliverables)), extraction.deliverablesSource, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus],
   );
   return result.rows[0] ? mapCase(result.rows[0]) : null;
 }
@@ -348,6 +360,8 @@ export async function updateCaseFromReanalysis(caseId: string, extraction: AiExt
   const submissionDeadline = existing?.submissionDeadline && extraction.submissionDeadline !== existing.submissionDeadline ? existing.submissionDeadline : extraction.submissionDeadline;
   const publishDeadline = existing?.publishDeadline && extraction.publishDeadline !== existing.publishDeadline ? existing.publishDeadline : extraction.publishDeadline;
   const expectedDeadline = existing?.expectedDeadline && extraction.expectedDeadline !== existing.expectedDeadline ? existing.expectedDeadline : extraction.expectedDeadline;
+  const deliverables = existing?.deliverablesSource === 'user_confirmed' ? existing.deliverables : extraction.deliverables;
+  const deliverablesSource = existing?.deliverablesSource === 'user_confirmed' ? existing.deliverablesSource : extraction.deliverablesSource;
   const projectItem = extraction.projectItem ?? '待釐清需求';
   const riskLevel = extraction.missingFields.length > 0 ? 'warning' : 'normal';
   const result = await pool.query(
@@ -358,18 +372,20 @@ export async function updateCaseFromReanalysis(caseId: string, extraction: AiExt
           expected_deadline = $4,
           submission_deadline = $5,
           publish_deadline = $6,
-          next_action = $7,
-          next_action_source = $8,
-          required_materials = $9::jsonb,
-          provided_materials = $10::jsonb,
-          summary = $11,
-          risk_level = $12,
-          missing_fields = $13::jsonb,
-          status = $14,
+          deliverables = CASE WHEN deliverables_source = 'user_confirmed' THEN deliverables ELSE $7::jsonb END,
+          deliverables_source = CASE WHEN deliverables_source = 'user_confirmed' THEN deliverables_source ELSE $8 END,
+          next_action = $9,
+          next_action_source = $10,
+          required_materials = $11::jsonb,
+          provided_materials = $12::jsonb,
+          summary = $13,
+          risk_level = $14,
+          missing_fields = $15::jsonb,
+          status = $16,
           updated_at = now()
      WHERE id = $1 AND excluded_at IS NULL
      RETURNING *`,
-    [caseId, projectItem, extraction.quoteAmount, expectedDeadline, submissionDeadline, publishDeadline, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus],
+    [caseId, projectItem, extraction.quoteAmount, expectedDeadline, submissionDeadline, publishDeadline, deliverables === null ? null : JSON.stringify(normalizeDeliverables(deliverables)), deliverablesSource, extraction.nextAction, extraction.nextActionSource, JSON.stringify(extraction.requiredMaterials), JSON.stringify(extraction.providedMaterials), extraction.summary, riskLevel, JSON.stringify(normalizeMissingFields(extraction.missingFields)), extraction.caseStatus],
   );
   return result.rows[0] ? mapCase(result.rows[0]) : null;
 }
