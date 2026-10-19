@@ -50,6 +50,7 @@ export async function findCustomerDetailById(customerId: string): Promise<Custom
   if (!customers.rows[0]) {
     return null;
   }
+  const scopedCustomer = customers.rows[0].connection_id ? customers.rows[0] : null;
 
   const [cases, messages, businessProfile, businessRiskScore] = await Promise.all([
     pool.query('SELECT * FROM cases WHERE customer_id = $1 AND excluded_at IS NULL ORDER BY updated_at DESC', [customerId]),
@@ -57,10 +58,10 @@ export async function findCustomerDetailById(customerId: string): Promise<Custom
       `SELECT messages.*
        FROM messages
        LEFT JOIN cases ON cases.id = messages.case_id
-       WHERE messages.excluded_at IS NULL AND (cases.customer_id = $1 OR messages.sender_name = (SELECT name FROM customers WHERE id = $1))
+       WHERE messages.excluded_at IS NULL AND (cases.customer_id = $1 OR ${scopedCustomer ? '(messages.connection_id=$2 AND messages.sender_id=$3)' : "(to_jsonb(messages)->>'connection_id' IS NULL AND messages.platform = (SELECT platform FROM customers WHERE id = $1) AND messages.sender_name = (SELECT name FROM customers WHERE id = $1))"})
        ORDER BY messages.timestamp DESC, messages.created_at DESC
        LIMIT 20`,
-      [customerId],
+       scopedCustomer ? [customerId, scopedCustomer.connection_id, scopedCustomer.external_sender_id] : [customerId],
     ),
     findLatestBusinessProfileByCustomerId(customerId),
     findLatestBusinessRiskScoreByCustomerId(customerId),
@@ -77,7 +78,7 @@ export async function findCustomerDetailById(customerId: string): Promise<Custom
 
 export async function findOrCreateCustomer(input: {name: string; platform: Platform; contactHandle: string}): Promise<Customer> {
   const name = isMeaningfulDisplayText(input.name) ? sanitizeDisplayText(input.name) : sanitizeDisplayText(input.contactHandle) || '未命名客戶';
-  const existing = await pool.query('SELECT * FROM customers WHERE name = $1 AND platform = $2 LIMIT 1', [name, input.platform]);
+  const existing = await pool.query("SELECT * FROM customers WHERE name = $1 AND platform = $2 AND to_jsonb(customers)->>'connection_id' IS NULL LIMIT 1", [name, input.platform]);
 
   if (existing.rows[0]) {
     const updated = await pool.query('UPDATE customers SET last_contact_at = now(), updated_at = now() WHERE id = $1 RETURNING *', [existing.rows[0].id]);

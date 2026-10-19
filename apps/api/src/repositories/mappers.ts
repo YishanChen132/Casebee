@@ -8,6 +8,7 @@ export function mapCustomer(row: Record<string, unknown>): Customer {
     platform: row.platform as Customer['platform'],
     contactHandle: String(row.contact_handle),
     lastContactAt: new Date(String(row.last_contact_at)).toISOString(),
+    ...(row.connection_id !== undefined ? {connectionId: row.connection_id ? String(row.connection_id) : null, externalSenderId: row.external_sender_id ? String(row.external_sender_id) : null} : {}),
   };
 }
 
@@ -52,6 +53,13 @@ export function mapMessage(row: Record<string, unknown>): MessageEvent {
     text: String(row.text),
     timestamp: new Date(String(row.timestamp)).toISOString(),
     threadId: String(row.thread_id),
+    ...(row.connection_id !== undefined ? {
+      connectionId: row.connection_id ? String(row.connection_id) : null,
+      externalMessageId: row.external_message_id ? String(row.external_message_id) : null,
+      externalEventId: row.external_event_id ? String(row.external_event_id) : null,
+      conversationType: row.conversation_type ? row.conversation_type as MessageEvent['conversationType'] : null,
+      externalConversationId: row.external_conversation_id ? String(row.external_conversation_id) : null,
+    } : {}),
     caseId: row.case_id ? String(row.case_id) : undefined,
     reviewStatus: row.review_status ? row.review_status as MessageEvent['reviewStatus'] : undefined,
     needsHumanReview: row.needs_human_review === true,

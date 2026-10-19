@@ -1,4 +1,4 @@
-import type {AiExtraction, CaseRecord, MessageEvent, Platform, ThreadAwareExtractionResult} from '@casebee/shared';
+import type {AiExtraction, CaseRecord, Customer, MessageEvent, Platform, ThreadAwareExtractionResult} from '@casebee/shared';
 import {createAiExtraction, markExtractionReviewFailure} from '../repositories/aiExtractionsRepository.js';
 import {ReviewConflictError} from '../repositories/aiReviewRepository.js';
 import {coordinateMessageReview, protectReviewedFields} from './reviewCoordinationService.js';
@@ -35,18 +35,21 @@ function caseSafeExtraction(extraction: AiExtraction, existingCase: CaseRecord |
   return safe;
 }
 
-export async function importMessage(input: {platform: Platform; senderId?: string; senderName: string; text: string; timestamp?: string; threadId?: string; rawPayload?: unknown}) {
-  const manualNonCaseId = input.threadId ? await findManualNonCaseCaseIdByThreadId(input.threadId) : null;
+export async function importMessage(input: {platform: Platform; senderId?: string; senderName: string; text: string; timestamp?: string; threadId?: string; rawPayload?: unknown; customer?: Customer} & Pick<MessageEvent, 'connectionId' | 'externalMessageId' | 'externalEventId' | 'conversationType' | 'externalConversationId'>) {
+  const scope = {connectionId: input.connectionId ?? undefined, platform: input.platform};
+  const origin = {connectionId: input.connectionId, externalMessageId: input.externalMessageId, externalEventId: input.externalEventId, conversationType: input.conversationType, externalConversationId: input.externalConversationId};
+  const manualNonCaseId = input.threadId ? await findManualNonCaseCaseIdByThreadId(input.threadId, scope) : null;
   if (manualNonCaseId) {
     const [existingCase, threadMessages] = await Promise.all([
       findCaseByIdIncludingExcluded(manualNonCaseId),
-      input.threadId ? findMessagesByThreadId(input.threadId, {includeExcluded: true}) : Promise.resolve([]),
+      input.threadId ? findMessagesByThreadId(input.threadId, {includeExcluded: true, scope}) : Promise.resolve([]),
     ]);
     if (!existingCase) {
       throw new Error('Manual non-case thread case was not found');
     }
     const rawPayload = input.rawPayload && typeof input.rawPayload === 'object' && !Array.isArray(input.rawPayload) ? input.rawPayload as Record<string, unknown> : {};
     const message = await createMessage({
+      ...origin,
       platform: input.platform,
       senderId: input.senderId ?? input.senderName,
       senderName: input.senderName,
@@ -57,23 +60,24 @@ export async function importMessage(input: {platform: Platform; senderId?: strin
       rawPayload: {
         ...rawPayload,
         reviewStatus: 'pending',
-        reviewReason: '此 Gmail thread 已被使用者歸類為非商業信件；新訊息需人工確認是否重新分類。',
+        reviewReason: `此 ${input.platform} thread 已被使用者歸類為非商業信件；新訊息需人工確認是否重新分類。`,
         manualNonCaseThreadCaseId: existingCase.id,
       },
     });
-    const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: input.senderName, text: input.text, receivedAt: message.timestamp, threadMessages, existingCase});
+    const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: input.senderName, text: input.text, platform: input.platform, receivedAt: message.timestamp, threadMessages, existingCase});
     const extraction = {...threadContext.extraction, missingFields: computeStageAwareMissingFields({extraction: threadContext.extraction, caseRecord: existingCase})};
     await createAiExtraction(message.id, extraction, modelName, {overallConfidence, fieldConfidence, warnings, threadContext});
     const excludedMessage = await markMessageAsManualNonCase(message.id, '已標記非商業 thread 收到新訊息，需人工確認是否重新分類。');
     return {message: excludedMessage ?? message, extraction, case: existingCase, alerts: [], modelName, similarCases: [], threadContext, reviewItems: []};
   }
 
-  const existingCaseId = input.threadId ? await findLatestCaseIdByThreadId(input.threadId) : null;
+  const existingCaseId = input.threadId ? await findLatestCaseIdByThreadId(input.threadId, scope) : null;
   const [existingCase, threadMessages] = await Promise.all([
     existingCaseId ? findCaseById(existingCaseId) : Promise.resolve(null),
-    input.threadId ? findMessagesByThreadId(input.threadId) : Promise.resolve([]),
+    input.threadId ? findMessagesByThreadId(input.threadId, {scope}) : Promise.resolve([]),
   ]);
   const message = await createMessage({
+    ...origin,
     platform: input.platform,
     senderId: input.senderId ?? input.senderName,
     senderName: input.senderName,
@@ -83,7 +87,7 @@ export async function importMessage(input: {platform: Platform; senderId?: strin
     rawPayload: input.rawPayload,
   });
 
-  const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: input.senderName, text: input.text, receivedAt: message.timestamp, threadMessages, existingCase});
+  const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: input.senderName, text: input.text, platform: input.platform, receivedAt: message.timestamp, threadMessages, existingCase});
   if (existingCase) await protectReviewedFields(existingCase, threadContext);
   const extraction = {...threadContext.extraction, missingFields: computeStageAwareMissingFields({extraction: threadContext.extraction, caseRecord: existingCase})};
   const savedExtraction = await createAiExtraction(message.id, extraction, modelName, {overallConfidence, fieldConfidence, warnings, threadContext, eventSource: 'import'});
@@ -96,7 +100,7 @@ export async function importMessage(input: {platform: Platform; senderId?: strin
     caseRecord = existingCase
       ? await updateCaseFromThreadExtraction(existingCase.id, safeExtraction, existingCase)
       : await createCaseFromExtraction({
-        customer: await findOrCreateCustomer({
+        customer: input.customer ?? await findOrCreateCustomer({
           name: extraction.clientName ?? input.senderName,
           platform: input.platform,
           contactHandle: input.senderId ?? input.senderName,

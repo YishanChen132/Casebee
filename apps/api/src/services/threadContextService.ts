@@ -1,5 +1,5 @@
 import {normalizeDeliverables} from '@casebee/shared';
-import type {AiExtraction, CaseRecord, Deliverable, MessageEvent, ThreadAwareExtractionResult, ThreadAwareField, ThreadFieldConflict} from '@casebee/shared';
+import type {AiExtraction, CaseRecord, Deliverable, MessageEvent, Platform, ThreadAwareExtractionResult, ThreadAwareField, ThreadFieldConflict} from '@casebee/shared';
 import {analyzeMessage} from './aiService.js';
 
 const comparableFields: ThreadAwareField[] = ['clientName', 'projectItem', 'quoteAmount', 'expectedDeadline', 'submissionDeadline', 'publishDeadline', 'deliverables'];
@@ -131,7 +131,7 @@ function buildFieldConfidence(extraction: AiExtraction, result: ThreadAwareExtra
   };
 }
 
-export async function analyzeThreadAwareMessage(input: {senderName: string; text: string; receivedAt?: string; threadMessages?: MessageEvent[]; existingCase?: CaseRecord | null; ragEnabled?: boolean}): Promise<{result: ThreadAwareExtractionResult; modelName: string; overallConfidence: number; fieldConfidence: Record<string, number>; warnings: string[]}> {
+export async function analyzeThreadAwareMessage(input: {senderName: string; text: string; platform?: Platform; receivedAt?: string; threadMessages?: MessageEvent[]; existingCase?: CaseRecord | null; ragEnabled?: boolean}): Promise<{result: ThreadAwareExtractionResult; modelName: string; overallConfidence: number; fieldConfidence: Record<string, number>; warnings: string[]}> {
   const {extraction: currentExtraction, modelName, validation} = await analyzeMessage({senderName: input.senderName, text: input.text, receivedAt: input.receivedAt, ragEnabled: input.ragEnabled});
   const existingExtraction = input.existingCase ? extractionFromCase(input.existingCase) : null;
   const finalExtraction: AiExtraction = {...currentExtraction, missingFields: [...currentExtraction.missingFields]};
@@ -286,7 +286,7 @@ export async function analyzeThreadAwareMessage(input: {senderName: string; text
 
   finalExtraction.missingFields = mergeMissingFields(finalExtraction);
   finalExtraction.summary = input.existingCase
-    ? `${currentExtraction.summary} Thread context: ${conflictingFields.length > 0 ? '偵測到與既有案件欄位衝突，需人工確認。' : '已沿用同一 Gmail thread 的既有案件資料。'}`
+    ? `${currentExtraction.summary} Thread context: ${conflictingFields.length > 0 ? '偵測到與既有案件欄位衝突，需人工確認。' : `已沿用同一 ${input.platform ?? 'Gmail'} thread 的既有案件資料。`}`
     : currentExtraction.summary;
 
   const result: ThreadAwareExtractionResult = {

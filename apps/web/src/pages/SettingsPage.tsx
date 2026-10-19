@@ -1,11 +1,13 @@
 import {useEffect, useState} from 'react';
-import type {Platform, RagExample, RuleScheduleStatus} from '@casebee/shared';
-import {createRagExample, deactivateRagExample, getGmailAuthUrl, getGmailStatus, getMessageExclusionRules, getRagExamples, getRuleStatus, pollGmail, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
+import type {LineIntegrationStatus, Platform, RagExample, RuleScheduleStatus} from '@casebee/shared';
+import {createRagExample, deactivateRagExample, getGmailAuthUrl, getGmailStatus, getLineStatus, getMessageExclusionRules, getRagExamples, getRuleStatus, pollGmail, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
 import {displayText} from '../utils/displayText';
 
 const platformOptions: Platform[] = ['Gmail', 'LINE', 'Instagram', 'Manual'];
 
 export function SettingsPage() {
+  const [lineStatus, setLineStatus] = useState<LineIntegrationStatus | null>(null);
+  const [lineStatusError, setLineStatusError] = useState('');
   const [gmailStatus, setGmailStatus] = useState('Gmail 狀態讀取中');
   const [gmailSyncStatus, setGmailSyncStatus] = useState('');
   const [gmailConfigured, setGmailConfigured] = useState(false);
@@ -45,8 +47,19 @@ export function SettingsPage() {
     }
   };
 
+  const refreshLineStatus = async () => {
+    try {
+      setLineStatus(await getLineStatus());
+      setLineStatusError('');
+    } catch {
+      setLineStatus(null);
+      setLineStatusError('無法讀取 LINE 狀態');
+    }
+  };
+
   useEffect(() => {
     void refreshGmailStatus();
+    void refreshLineStatus();
     getRagExamples()
       .then((items) => {
         setRagExamples(items);
@@ -226,13 +239,22 @@ export function SettingsPage() {
               <button type="button" className="integration-actions__secondary" onClick={handleGmailPoll} disabled={!gmailConnected}>同步 Gmail</button>
             </div>
           </div>
-          <div className="integration-row integration-row--disabled">
+          <div className="integration-row">
             <div>
               <strong>LINE Messaging API</strong>
-              <p>Webhook 架構已保留，正式 token 設定後再啟用。</p>
-              <small>需要 LINE_CHANNEL_SECRET 與 LINE_CHANNEL_ACCESS_TOKEN。</small>
+              <p>{lineStatusError || (lineStatus ? (lineStatus.configured ? '已設定，不代表已連線或已驗證即時收訊。' : '尚未完成設定。') : 'LINE 狀態讀取中')}</p>
+              {lineStatus ? (
+                <>
+                  <small>{lineStatus.lastProcessedAt ? `上次實際處理：${new Date(lineStatus.lastProcessedAt).toLocaleString('zh-TW')}` : '尚無實際處理紀錄，無即時收訊結果可驗證。'}</small>
+                  <small>待處理：{lineStatus.pendingCount}・失敗：{lineStatus.failedCount}</small>
+                  <small>個人資料查詢：{lineStatus.profileLookupConfigured ? '已設定' : '未設定'}</small>
+                </>
+              ) : null}
+              <small>僅透過環境變數 LINE_CHANNEL_ID / LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN 設定；此頁不編輯密鑰。</small>
             </div>
-            <span>待設定</span>
+            <div className="integration-actions">
+              <button type="button" className="integration-actions__secondary" onClick={() => void refreshLineStatus()}>重新整理狀態</button>
+            </div>
           </div>
         </article>
         <article className="page-card knowledge-card">

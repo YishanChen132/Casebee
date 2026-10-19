@@ -19,6 +19,7 @@ import {startGmailPollingScheduler} from './services/gmailPollingScheduler.js';
 import {importMessage} from './services/messageImportService.js';
 import {reanalyzeMessage} from './services/messageReanalysisService.js';
 import {getRuleScheduleStatus, runReplyOverdueRules} from './services/ruleEngine.js';
+import {acceptLineWebhook, getLineStatus, LineWebhookError, processPendingLineEvents, startLinePollingScheduler} from './services/lineService.js';
 
 const app = express();
 const port = Number(process.env.API_PORT ?? 4000);
@@ -42,7 +43,23 @@ function isCreateRagExampleInput(payload: Partial<CreateRagExampleInput>): paylo
 }
 
 app.use(cors({origin: process.env.FRONTEND_URL ?? 'http://localhost:5173'}));
+// LINE signs the exact bytes. This route must precede the general JSON parser.
+app.post('/api/webhooks/line', express.raw({type: 'application/json', limit: '1mb'}), async (request, response) => {
+  try {
+    if (!Buffer.isBuffer(request.body)) throw new LineWebhookError(400, 'LINE_RAW_BODY_REQUIRED');
+    const receipt = await acceptLineWebhook(request.body, request.header('x-line-signature'));
+    response.json({ok: true, ...receipt});
+    if (process.env.LINE_WORKER_ENABLED !== 'false') void processPendingLineEvents().catch(() => console.warn('LINE inbox processing deferred to retry worker'));
+  } catch (error) {
+    response.status(error instanceof LineWebhookError ? error.statusCode : 503).json({error: {message: error instanceof LineWebhookError ? error.code : 'LINE_INBOX_UNAVAILABLE'}});
+  }
+});
 app.use(express.json());
+
+app.get('/api/integrations/line/status', async (_request, response) => {
+  try {response.json({data: await getLineStatus()});}
+  catch {response.status(503).json({error: {message: 'LINE_STATUS_UNAVAILABLE'}});}
+});
 
 app.get('/api/health', async (_request, response) => {
   try {
@@ -381,10 +398,6 @@ app.post('/api/messages/import', async (request, response) => {
   }
 });
 
-app.post('/api/webhooks/line', (request, response) => {
-  response.json({ok: true, receivedEvents: Array.isArray(request.body?.events) ? request.body.events.length : 0});
-});
-
 app.post('/api/demo/import', async (_request, response) => {
   try {
     response.status(201).json({data: await importDemoMessages()});
@@ -537,4 +550,5 @@ app.post('/api/integrations/gmail/skipped/:id/import', async (request, response)
 app.listen(port, () => {
   console.log(`Casebee API listening on http://localhost:${port}`);
   startGmailPollingScheduler();
+  startLinePollingScheduler();
 });

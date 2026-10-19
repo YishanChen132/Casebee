@@ -167,6 +167,8 @@ export interface Customer {
   platform: Platform;
   contactHandle: string;
   lastContactAt: string;
+  connectionId?: string | null;
+  externalSenderId?: string | null;
 }
 
 export interface CustomerSummary extends Customer {
@@ -232,6 +234,11 @@ export interface MessageEvent {
   text: string;
   timestamp: string;
   threadId: string;
+  connectionId?: string | null;
+  externalMessageId?: string | null;
+  externalEventId?: string | null;
+  conversationType?: 'user' | 'group' | 'room' | null;
+  externalConversationId?: string | null;
   caseId?: string;
   reviewStatus?: 'none' | 'pending' | 'resolved';
   needsHumanReview?: boolean;
@@ -241,6 +248,16 @@ export interface MessageEvent {
   excludedAt?: string | null;
   excludedReason?: string | null;
   exclusionSource?: ExclusionSource | null;
+}
+
+export interface LineIntegrationStatus {
+  configured: boolean;
+  channelId: string | null;
+  connectionId: string | null;
+  profileLookupConfigured: boolean;
+  lastProcessedAt: string | null;
+  pendingCount: number;
+  failedCount: number;
 }
 
 export interface GmailSkippedMessage {

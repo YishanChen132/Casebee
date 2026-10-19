@@ -16,6 +16,7 @@
     "comparison:p5": "tsx src/scripts/p5WeakFieldComparison.ts",
     "reliability:p6b": "tsx src/scripts/p6bGmailReliability.ts",
     "reliability:p6d3": "tsx src/scripts/p6d3ReviewReliability.ts",
+    "reliability:line": "tsx src/scripts/lineMvpReliability.ts",
     "repair:html-polluted-cases": "tsx src/scripts/repairHtmlPollutedCases.ts",
     "repair:p6a-html-content:dry-run": "tsx src/scripts/p6aHtmlContentRepairDryRun.ts"
   },

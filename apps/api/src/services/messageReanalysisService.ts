@@ -16,8 +16,8 @@ export async function reanalyzeMessage(messageId: string) {
   }
 
   const existingCase = message.caseId ? await findCaseById(message.caseId) : null;
-  const threadMessages = message.threadId ? await findMessagesByThreadId(message.threadId) : [];
-  const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: message.senderName, text: message.text, receivedAt: message.timestamp, threadMessages, existingCase});
+  const threadMessages = message.threadId ? await findMessagesByThreadId(message.threadId, {scope: {connectionId: message.connectionId ?? undefined, platform: message.platform}}) : [];
+  const {result: threadContext, modelName, overallConfidence, fieldConfidence, warnings} = await analyzeThreadAwareMessage({senderName: message.senderName, text: message.text, platform: message.platform, receivedAt: message.timestamp, threadMessages, existingCase});
   if (existingCase) await protectReviewedFields(existingCase, threadContext);
   const extraction = {...threadContext.extraction, missingFields: computeStageAwareMissingFields({extraction: threadContext.extraction, caseRecord: existingCase})};
   const savedExtraction = await createAiExtraction(message.id, extraction, modelName, {overallConfidence, fieldConfidence, warnings, threadContext, eventSource: 'reanalysis'});

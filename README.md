@@ -8,14 +8,14 @@ Casebee 是為自由工作者設計的訊息驅動案件管理系統。它可以
 - 一個月內準備穩定 demo 版本。
 - UI 風格參考 `school/Ifm/frontend`。
 - 近期優先以 Gmail 作為真實資料來源。
-- LINE 保留為後續整合項目；目前 LINE endpoint 是 placeholder，不屬於短期 demo 範圍。
+- LINE 官方帳號文字訊息 MVP 已接入共用案件流程；正式 Channel／Webhook 與瀏覽器驗收仍待完成，見 `docs/22-line-mvp-integration.md`。
 
 ## MVP 狀態
 
 - Demo-ready MVP：約 85% 完成，不含 Gmail 真實帳號驗證。
 - Production-stable 版本：約 60% 完成。
 - 短期重點：Gmail 驗證、demo 彩排、部署檢查清單、測試覆蓋。
-- 短期暫緩：真實 LINE webhook 驗證、事件持久化、signature validation。
+- LINE 已有簽章驗證、事件持久化及重送去重；不含 LINE Login、私人聊天歷史、對外部署或多帳號管理。
 
 ## 功能摘要
 

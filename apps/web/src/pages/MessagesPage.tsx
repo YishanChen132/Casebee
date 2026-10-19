@@ -80,6 +80,7 @@ function splitMailSubject(text: string) {
 }
 
 const platformFilters: Array<Platform | 'All'> = ['All', 'LINE', 'Gmail', 'Manual'];
+const lineConversationLabels = {user: '1:1', group: 'group', room: 'room'};
 const replyStatusFilters: Array<ReplyStatus | 'All'> = ['All', 'pending_reply', 'replied', 'no_reply_needed'];
 const replyStatusLabels: Record<ReplyStatus | 'All', string> = {
   All: '全部回覆狀態',
@@ -600,6 +601,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                 <small>{new Date(message.timestamp).toLocaleString('zh-TW', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})}</small>
               </div>
               <strong>{displayText(message.senderName, '未命名')}</strong>
+              {message.platform === 'LINE' ? <small>LINE · {message.conversationType ? lineConversationLabels[message.conversationType] : '對話類型未記錄'}</small> : null}
               <p>{displayText(splitMailSubject(message.text).subject || message.text, '無主旨')}</p>
               <small>{message.caseId ? '已連結案件' : '尚未建案'}</small>
               <small>{replyStatusLabels[message.replyStatus]}</small>
@@ -841,6 +843,12 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
               <div>
                 <h2>{displayText(selectedMessage?.senderName, '尚無訊息')}</h2>
                 <p>{selectedMessage ? `${selectedMessage.platform}・${new Date(selectedMessage.timestamp).toLocaleString('zh-TW')}` : '等待訊息'}</p>
+                {selectedMessage?.platform === 'LINE' ? (
+                  <>
+                    <p>LINE 對話：{selectedMessage.conversationType ? lineConversationLabels[selectedMessage.conversationType] : '類型未記錄'}</p>
+                    <p className="analysis-text">externalConversationId：{selectedMessage.externalConversationId ?? '未記錄'}</p>
+                  </>
+                ) : null}
               </div>
               <span>{selectedMessage?.caseId ? '已建案' : '待處理'}</span>
             </div>

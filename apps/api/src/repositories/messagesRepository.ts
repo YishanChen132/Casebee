@@ -6,6 +6,7 @@ import {mapMessage} from './mappers.js';
 import {activeReviewPredicate} from './aiReviewRepository.js';
 
 export type MessageVisibility = 'active' | 'excluded' | 'all';
+export interface ThreadScope {connectionId?: string; platform: Platform}
 
 function visibilityWhereClause(visibility: MessageVisibility) {
   if (visibility === 'excluded') return 'WHERE excluded_at IS NOT NULL';
@@ -50,44 +51,46 @@ export async function findMessageByDemoMessageId(demoMessageId: string): Promise
   return result.rows[0] ? mapMessage(result.rows[0]) : null;
 }
 
-export async function findMessagesByThreadId(threadId: string, options: {includeExcluded?: boolean} = {}): Promise<MessageEvent[]> {
-  const result = await pool.query(`SELECT * FROM messages WHERE thread_id = $1 ${options.includeExcluded ? '' : 'AND excluded_at IS NULL'} ORDER BY timestamp ASC, created_at ASC`, [threadId]);
+export async function findMessagesByThreadId(threadId: string, options: {includeExcluded?: boolean; scope?: ThreadScope} = {}): Promise<MessageEvent[]> {
+  const result = await pool.query(`SELECT * FROM messages WHERE thread_id = $1 ${options.includeExcluded ? '' : 'AND excluded_at IS NULL'} ${options.scope ? `AND platform=$2 ${options.scope.connectionId ? 'AND connection_id=$3' : "AND to_jsonb(messages)->>'connection_id' IS NULL"}` : ''} ORDER BY timestamp ASC, created_at ASC`, options.scope ? [threadId, options.scope.platform, ...(options.scope.connectionId ? [options.scope.connectionId] : [])] : [threadId]);
   return result.rows.map(mapMessage);
 }
 
-export async function findLatestCaseIdByThreadId(threadId: string): Promise<string | null> {
+export async function findLatestCaseIdByThreadId(threadId: string, scope?: ThreadScope): Promise<string | null> {
   const result = await pool.query(
     `SELECT messages.case_id
      FROM messages
      INNER JOIN cases ON cases.id = messages.case_id
      WHERE messages.thread_id = $1
        AND messages.excluded_at IS NULL
-       AND cases.excluded_at IS NULL
+        AND cases.excluded_at IS NULL
+        ${scope ? `AND messages.platform=$2 ${scope.connectionId ? 'AND messages.connection_id=$3' : "AND to_jsonb(messages)->>'connection_id' IS NULL"}` : ''}
      ORDER BY messages.timestamp DESC, messages.created_at DESC
      LIMIT 1`,
-    [threadId],
+    scope ? [threadId, scope.platform, ...(scope.connectionId ? [scope.connectionId] : [])] : [threadId],
   );
   return result.rows[0]?.case_id ? String(result.rows[0].case_id) : null;
 }
 
-export async function findManualNonCaseCaseIdByThreadId(threadId: string): Promise<string | null> {
+export async function findManualNonCaseCaseIdByThreadId(threadId: string, scope?: ThreadScope): Promise<string | null> {
   const result = await pool.query(
     `SELECT messages.case_id
      FROM messages
      INNER JOIN cases ON cases.id = messages.case_id
      WHERE messages.thread_id = $1
-       AND cases.exclusion_source = 'manual_non_case'
+        AND cases.exclusion_source = 'manual_non_case'
+        ${scope ? `AND messages.platform=$2 ${scope.connectionId ? 'AND messages.connection_id=$3' : "AND to_jsonb(messages)->>'connection_id' IS NULL"}` : ''}
      ORDER BY messages.timestamp DESC, messages.created_at DESC
      LIMIT 1`,
-    [threadId],
+    scope ? [threadId, scope.platform, ...(scope.connectionId ? [scope.connectionId] : [])] : [threadId],
   );
   return result.rows[0]?.case_id ? String(result.rows[0].case_id) : null;
 }
 
-export async function createMessage(input: {platform: Platform; senderId: string; senderName: string; text: string; timestamp?: string; threadId?: string; caseId?: string; rawPayload?: unknown}): Promise<MessageEvent> {
+export async function createMessage(input: {platform: Platform; senderId: string; senderName: string; text: string; timestamp?: string; threadId?: string; caseId?: string; rawPayload?: unknown} & Pick<MessageEvent, 'connectionId' | 'externalMessageId' | 'externalEventId' | 'conversationType' | 'externalConversationId'>): Promise<MessageEvent> {
   const result = await pool.query(
-    `INSERT INTO messages (id, platform, sender_id, sender_name, text, timestamp, thread_id, case_id, raw_payload)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+    `INSERT INTO messages (id, platform, sender_id, sender_name, text, timestamp, thread_id, case_id, raw_payload${input.connectionId ? ', connection_id, external_message_id, external_event_id, conversation_type, external_conversation_id' : ''})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb${input.connectionId ? ', $10, $11, $12, $13, $14' : ''})
      RETURNING *`,
     [
       `msg-${randomUUID()}`,
@@ -99,6 +102,7 @@ export async function createMessage(input: {platform: Platform; senderId: string
       input.threadId ?? `thread-${randomUUID()}`,
       input.caseId ?? null,
       input.rawPayload ? JSON.stringify(input.rawPayload) : null,
+      ...(input.connectionId ? [input.connectionId, input.externalMessageId ?? null, input.externalEventId ?? null, input.conversationType ?? null, input.externalConversationId ?? null] : []),
     ],
   );
 
