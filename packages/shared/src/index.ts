@@ -260,6 +260,55 @@ export interface LineIntegrationStatus {
   failedCount: number;
 }
 
+export interface ConfirmedLink {
+  id: string;
+  active: boolean;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  activatedBy: string;
+  activatedAt: string;
+  revokedBy: string | null;
+  revokedAt: string | null;
+}
+
+export interface CustomerIdentityLink extends ConfirmedLink {
+  sourceMessageId: string;
+  platform: Platform;
+  connectionId: string | null;
+  senderId: string;
+  originalCustomerId: string | null;
+  targetCustomerId: string;
+}
+
+export interface CaseMessageLink extends ConfirmedLink {
+  messageId: string;
+  originalCaseId: string | null;
+  targetCaseId: string;
+}
+
+export interface CrossPlatformLinkHistory {
+  id: string;
+  identityLinkId: string | null;
+  caseLinkId: string | null;
+  action: 'linked' | 'unlinked' | 'proposed';
+  actor: string;
+  version: number;
+  createdAt: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface CrossPlatformLinkContext {
+  operatorId: string;
+  customers: Customer[];
+  cases: CaseRecord[];
+  messages: MessageEvent[];
+  identityLinks: CustomerIdentityLink[];
+  caseLinks: CaseMessageLink[];
+  history: CrossPlatformLinkHistory[];
+  reviews: AiReviewItem[];
+}
+
 export interface GmailSkippedMessage {
   id: string;
   gmailMessageId: string;
@@ -351,6 +400,7 @@ export interface AiReviewItem {
   extractionId: string | null;
   dedupKey: string | null;
   isStale: boolean;
+  contextLinkId?: string | null;
   field: ThreadAwareField;
   existingValue: unknown;
   suggestedValue: unknown;

@@ -1,6 +1,45 @@
 import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, BusinessProfile, BusinessRiskScore, BusinessRiskSummary, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
+import type {CrossPlatformLinkContext} from '@casebee/shared';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
+
+// Linking credentials are scoped to these requests, never to the existing API client.
+async function linkingRequest<T>(token: string, path: string, body?: unknown): Promise<T> {
+  if (!token.trim()) throw new Error('An operator token is required.');
+  const response = await fetch(`${apiBaseUrl}/api/linking${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {Authorization: `Bearer ${token}`, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+    credentials: 'omit',
+    redirect: 'error',
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = payload && typeof payload === 'object' && 'error' in payload ? payload.error : null;
+    const message = detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string'
+      ? detail.message : `Linking unavailable (${response.status}). Server configuration and operator authorization are required.`;
+    throw new Error(message.replaceAll(token, '[redacted]'));
+  }
+  if (!payload || typeof payload !== 'object' || !('data' in payload)) throw new Error('Invalid linking response.');
+  return payload.data as T;
+}
+
+export const linkingApi = {
+  context: (token: string) => linkingRequest<CrossPlatformLinkContext>(token, '/context'),
+  linkIdentity: (token: string, input: {sourceMessageId: string; targetCustomerId: string; expectedSourceCaseId: string | null; expectedLinkVersion?: number; confirmed: true}) =>
+    linkingRequest<unknown>(token, '/identity-links', input),
+  unlinkIdentity: (token: string, id: string, expectedVersion: number) =>
+    linkingRequest<unknown>(token, `/identity-links/${encodeURIComponent(id)}/unlink`, {expectedVersion, confirmed: true}),
+  linkCase: (token: string, input: {messageId: string; targetCaseId: string; expectedSourceCaseId: string | null; expectedLinkVersion?: number; confirmed: true}) =>
+    linkingRequest<unknown>(token, '/case-links', input),
+  unlinkCase: (token: string, id: string, expectedVersion: number) =>
+    linkingRequest<unknown>(token, `/case-links/${encodeURIComponent(id)}/unlink`, {expectedVersion, confirmed: true}),
+  propose: (token: string, id: string, expectedVersion: number) =>
+    linkingRequest<unknown>(token, `/case-links/${encodeURIComponent(id)}/propose`, {expectedVersion, confirmed: true}),
+  resolve: (token: string, id: string, action: 'apply' | 'keep', expectedLinkVersion: number) =>
+    linkingRequest<unknown>(token, `/reviews/${encodeURIComponent(id)}/resolve`, {action, expectedLinkVersion}),
+};
 
 interface ApiResponse<T> {
   data: T;

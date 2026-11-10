@@ -20,6 +20,9 @@ import {importMessage} from './services/messageImportService.js';
 import {reanalyzeMessage} from './services/messageReanalysisService.js';
 import {getRuleScheduleStatus, runReplyOverdueRules} from './services/ruleEngine.js';
 import {acceptLineWebhook, getLineStatus, LineWebhookError, processPendingLineEvents, startLinePollingScheduler} from './services/lineService.js';
+import {crossPlatformLinkRoutes} from './crossPlatformLinkRoutes.js';
+import {authenticateLinkingOperator, LinkingError} from './services/linkingAuthorization.js';
+import {linkedReviewContextId, resolveLinkedReview} from './services/crossPlatformLinkingService.js';
 
 const app = express();
 const port = Number(process.env.API_PORT ?? 4000);
@@ -55,6 +58,7 @@ app.post('/api/webhooks/line', express.raw({type: 'application/json', limit: '1m
   }
 });
 app.use(express.json());
+app.use('/api/linking', crossPlatformLinkRoutes);
 
 app.get('/api/integrations/line/status', async (_request, response) => {
   try {response.json({data: await getLineStatus()});}
@@ -349,28 +353,34 @@ app.get('/api/messages/:id/review', async (request, response) => {
       findReviewItemsByMessageId(request.params.id),
       findReviewHistoryByMessageId(request.params.id),
     ]);
-    response.json({data: {items, history}});
+    const originItems = items.filter((item) => !item.contextLinkId);
+    const originIds = new Set(originItems.map((item) => item.id));
+    // Linked-target review data/actions are available only through the authorized linking panel.
+    response.json({data: {items: originItems, history: history.filter((entry) => originIds.has(entry.reviewItemId))}});
   } catch (error) {
     response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to load AI review detail'}});
   }
 });
 
 app.post('/api/reviews/:id/resolve', async (request, response) => {
-  const payload = request.body as {action?: unknown; value?: unknown};
+  const payload = request.body as {action?: unknown; value?: unknown; expectedLinkVersion?: unknown};
   if (payload.action !== 'apply' && payload.action !== 'keep' && payload.action !== 'edit') {
     response.status(400).json({error: {message: 'Invalid review action'}});
     return;
   }
 
   try {
-    const result = await resolveReviewItem(request.params.id, payload.action, payload.value);
+    const linkedContext = await linkedReviewContextId(request.params.id);
+    const result = linkedContext
+      ? await resolveLinkedReview(authenticateLinkingOperator(request.header('authorization')), request.params.id, payload.action, payload.value, payload.expectedLinkVersion as number)
+      : await resolveReviewItem(request.params.id, payload.action, payload.value);
     if (!result) {
       response.status(404).json({error: {message: 'Pending review item not found'}});
       return;
     }
     response.json({data: result});
   } catch (error) {
-    response.status(error instanceof ReviewConflictError ? 409 : 400).json({error: {message: error instanceof Error ? error.message : 'Failed to resolve review item'}});
+    response.status(error instanceof LinkingError ? error.statusCode : error instanceof ReviewConflictError ? 409 : 400).json({error: {message: error instanceof Error ? error.message : 'Failed to resolve review item'}});
   }
 });
 

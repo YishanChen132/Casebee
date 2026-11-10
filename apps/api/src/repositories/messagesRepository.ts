@@ -17,12 +17,12 @@ function visibilityWhereClause(visibility: MessageVisibility) {
 export async function findAllMessages(visibility: MessageVisibility = 'active'): Promise<MessageEvent[]> {
   const result = await pool.query(
     `SELECT messages.*,
-             CASE WHEN EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.message_id=messages.id AND ${activeReviewPredicate}) THEN 'pending'
-                  WHEN EXISTS (SELECT 1 FROM ai_review_items WHERE ai_review_items.message_id = messages.id AND ai_review_items.status <> 'pending') THEN 'resolved'
+             CASE WHEN EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.message_id=messages.id AND to_jsonb(r)->>'context_link_id' IS NULL AND ${activeReviewPredicate}) THEN 'pending'
+                  WHEN EXISTS (SELECT 1 FROM ai_review_items r WHERE r.message_id = messages.id AND to_jsonb(r)->>'context_link_id' IS NULL AND r.status <> 'pending') THEN 'resolved'
                  WHEN messages.raw_payload->>'reviewStatus' = 'pending' THEN 'pending'
                  ELSE 'none'
             END AS review_status,
-             (EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.message_id=messages.id AND ${activeReviewPredicate})
+             (EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.message_id=messages.id AND to_jsonb(r)->>'context_link_id' IS NULL AND ${activeReviewPredicate})
               OR messages.raw_payload->>'reviewStatus' = 'pending') AS needs_human_review
      FROM messages
      ${visibilityWhereClause(visibility)}

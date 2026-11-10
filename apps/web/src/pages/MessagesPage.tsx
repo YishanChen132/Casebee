@@ -3,6 +3,7 @@ import type {AiReviewDetail, AiReviewItem, BusinessProfile, BusinessRiskScore, C
 import {enrichBusinessRisk, excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
+import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
 
 const fieldLabels: Record<string, string> = {
   clientName: '客戶名稱',
@@ -867,6 +868,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                 </article>
               ) : null}
             </div>
+            {selectedMessage ? <CrossPlatformLinkPanel key={selectedMessage.id} messageId={selectedMessage.id} onChanged={refreshSelectedReview} /> : null}
           </article>
 
           <article className="page-card message-reply-card">

@@ -1,9 +1,10 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CaseDetail, CaseRecord, CaseStatus, Deliverable} from '@casebee/shared';
 import {enrichBusinessRisk, getCaseDetail, getCases, markCaseNonCase, resolveAlert, updateCase, updateCaseStatus} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
+import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
 
 const caseStatuses: CaseStatus[] = ['潛在詢問', '需求確認中', '已報價', '等待回覆', '已確認合作', '進行中', '等待素材', '待修改', '待交付', '已完成', '已流失'];
 
@@ -90,8 +91,15 @@ interface KanbanPageProps {
 export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
   const [cases, setCases] = useState<CaseRecord[]>([]);
   const [draggingCaseId, setDraggingCaseId] = useState<string | null>(null);
-  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
+  const [selectedCaseId, setSelectedCaseIdValue] = useState<string | null>(null);
+  const selection = useRef<{id: string | null; version: number}>({id: null, version: 0});
   const [caseDetail, setCaseDetail] = useState<CaseDetail | null>(null);
+  const setSelectedCaseId = (id: string | null) => {
+    if (selection.current.id === id) return;
+    selection.current = {id, version: selection.current.version + 1};
+    setCaseDetail(null);
+    setSelectedCaseIdValue(id);
+  };
   const [statusMessage, setStatusMessage] = useState('');
   const [editStatus, setEditStatus] = useState<CaseStatus>('潛在詢問');
   const [editQuoteAmount, setEditQuoteAmount] = useState('');
@@ -124,7 +132,14 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
       return;
     }
 
-    getCaseDetail(selectedCaseId).then(setCaseDetail).catch(() => setCaseDetail(null));
+    const version = selection.current.version;
+    let cancelled = false;
+    getCaseDetail(selectedCaseId).then((detail) => {
+      if (!cancelled && selection.current.version === version) setCaseDetail(detail);
+    }).catch(() => {
+      if (!cancelled && selection.current.version === version) setCaseDetail(null);
+    });
+    return () => {cancelled = true;};
   }, [selectedCaseId]);
 
   useEffect(() => {
@@ -385,6 +400,15 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
 
             {caseDetail ? (
               <div className="case-modal__body">
+                <CrossPlatformLinkPanel key={selectedCaseId} caseId={selectedCaseId} onChanged={async () => {
+                  const requestedId = selectedCaseId;
+                  const version = selection.current.version;
+                  const [nextCases, detail] = await Promise.all([getCases(), getCaseDetail(requestedId)]);
+                  if (selection.current.id === requestedId && selection.current.version === version) {
+                    setCases(nextCases);
+                    setCaseDetail(detail);
+                  }
+                }} />
                 <section className="detail-section detail-section--hero">
                   <h3>專案總覽</h3>
                   <div className="detail-grid">

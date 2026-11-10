@@ -101,7 +101,8 @@ export async function findCaseDetailById(id: string, options: {includeExcluded?:
       `SELECT ai_extractions.*
        FROM ai_extractions
        INNER JOIN messages ON messages.id = ai_extractions.message_id
-       WHERE messages.case_id = $1 ${extractionVisibilityClause}
+        WHERE messages.case_id = $1 ${extractionVisibilityClause}
+          AND to_jsonb(ai_extractions)->>'case_message_link_id' IS NULL
        ORDER BY ai_extractions.created_at DESC`,
       [id],
     ),

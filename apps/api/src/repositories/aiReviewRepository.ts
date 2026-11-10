@@ -32,7 +32,7 @@ export async function findDecidedReviewFields(caseId: string): Promise<ThreadAwa
 }
 
 // Aliases r/c are required by callers. Unknown fields are never actionable.
-export const activeReviewPredicate = `r.status = 'pending' AND c.excluded_at IS NULL AND COALESCE(r.existing_value, 'null'::jsonb) IS NOT DISTINCT FROM CASE r.field ${Object.entries(columns).map(([field, column]) => `WHEN '${field}' THEN COALESCE(to_jsonb(c)->'${column}', 'null'::jsonb)`).join(' ')} ELSE NULL END`;
+export const activeReviewPredicate = `r.status = 'pending' AND c.excluded_at IS NULL AND COALESCE((to_jsonb(r)->>'context_active')::boolean,true) AND COALESCE(r.existing_value, 'null'::jsonb) IS NOT DISTINCT FROM CASE r.field ${Object.entries(columns).map(([field, column]) => `WHEN '${field}' THEN COALESCE(to_jsonb(c)->'${column}', 'null'::jsonb)`).join(' ')} ELSE NULL END`;
 
 function mapReviewItem(row: Record<string, unknown>): AiReviewItem {
   return {
@@ -41,6 +41,7 @@ function mapReviewItem(row: Record<string, unknown>): AiReviewItem {
     extractionId: row.extraction_id ? String(row.extraction_id) : null,
     dedupKey: row.dedup_key ? String(row.dedup_key) : null,
     isStale: row.status === 'pending' && row.actionable === false,
+    ...(row.context_link_id !== undefined ? {contextLinkId: row.context_link_id ? String(row.context_link_id) : null} : {}),
     field: row.field as ThreadAwareField, existingValue: row.existing_value, suggestedValue: row.suggested_value,
     source: row.source as AiReviewItem['source'], isConflict: row.is_conflict === true,
     status: row.status as AiReviewItem['status'],
@@ -76,7 +77,7 @@ async function syncReviewState(client: PoolClient, caseId: string) {
     review_status = CASE WHEN EXISTS (SELECT 1 FROM ai_review_items r JOIN cases c ON c.id=r.case_id
       WHERE r.id IN (SELECT jsonb_array_elements_text(COALESCE(e.review_item_ids, '[]'::jsonb))) AND ${activeReviewPredicate}) THEN 'pending'
       WHEN EXISTS (SELECT 1 FROM ai_review_items r WHERE r.id IN (SELECT jsonb_array_elements_text(COALESCE(e.review_item_ids, '[]'::jsonb))) AND r.status <> 'pending') THEN 'resolved' ELSE 'none' END
-    WHERE e.review_item_ids IS NOT NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.id=e.message_id AND m.case_id=$1)`, [caseId]);
+    WHERE e.review_item_ids IS NOT NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.id=e.message_id AND COALESCE(to_jsonb(e)->>'analysis_case_id',m.case_id)=$1)`, [caseId]);
   await client.query(`UPDATE alerts a SET resolved_at=COALESCE(a.resolved_at, now())
     WHERE a.case_id=$1 AND a.type='needs_human_review' AND a.resolved_at IS NULL
     AND EXISTS (SELECT 1 FROM ai_review_items linked WHERE linked.alert_id=a.id)
@@ -100,8 +101,13 @@ export async function reconcileReviewItems(input: {messageId: string; caseId: st
     // Use the same lock order in coordination and decisions, including legacy-null keys.
     const locked = await client.query('SELECT * FROM cases WHERE id=$1 AND excluded_at IS NULL FOR UPDATE', [input.caseId]);
     if (!locked.rows[0]) throw new ReviewConflictError('Case is unavailable for review');
-    const extraction = await client.query('SELECT e.id FROM ai_extractions e JOIN messages m ON m.id=e.message_id WHERE e.id=$1 AND e.message_id=$2 AND m.case_id=$3', [input.extractionId, input.messageId, input.caseId]);
+    const extraction = await client.query("SELECT e.id,(m.case_id=$3) AS primary_case_match,to_jsonb(e)->>'analysis_case_id' AS analysis_case_id,to_jsonb(e)->>'case_message_link_id' AS context_link_id FROM ai_extractions e JOIN messages m ON m.id=e.message_id WHERE e.id=$1 AND e.message_id=$2", [input.extractionId, input.messageId, input.caseId]);
     if (!extraction.rows[0]) throw new Error('Review extraction/message/case mismatch');
+    const contextLinkId = extraction.rows[0].context_link_id as string | null;
+    if (contextLinkId) {
+      const link = await client.query('SELECT id FROM case_message_links WHERE id=$1 AND message_id=$2 AND target_case_id=$3 AND active', [contextLinkId, input.messageId, input.caseId]);
+      if (!link.rows[0] || extraction.rows[0].analysis_case_id !== input.caseId) throw new ReviewConflictError('Linked analysis context is unavailable');
+    } else if (!extraction.rows[0].primary_case_match) throw new Error('Review extraction/message/case mismatch');
     const currentCase = locked.rows[0];
     const existing = await client.query('SELECT * FROM ai_review_items WHERE case_id=$1 AND message_id=$2 ORDER BY created_at, id FOR UPDATE', [input.caseId, input.messageId]);
     let created = false;
@@ -120,7 +126,10 @@ export async function reconcileReviewItems(input: {messageId: string; caseId: st
       [`review-${randomUUID()}`, input.messageId, input.caseId, input.extractionId,
         reviewDedupKey(input.caseId, input.messageId, conflict.field, conflict.extracted), conflict.field,
         JSON.stringify(conflict.existing), JSON.stringify(conflict.extracted)]);
-      if (result.rows[0]) {existing.rows.push(result.rows[0]); created = true;}
+      if (result.rows[0]) {
+        if (contextLinkId) await client.query('UPDATE ai_review_items SET context_link_id=$2,context_active=true WHERE id=$1', [result.rows[0].id, contextLinkId]);
+        existing.rows.push(result.rows[0]); created = true;
+      }
     }
     const items = await client.query(`SELECT r.*, (${activeReviewPredicate}) AS actionable FROM ai_review_items r JOIN cases c ON c.id=r.case_id WHERE r.case_id=$1 AND r.message_id=$2 ORDER BY r.created_at,r.id`, [input.caseId, input.messageId]);
     const pending = items.rows.filter((row) => row.actionable);
@@ -150,7 +159,7 @@ export async function findReviewHistoryByMessageId(messageId: string): Promise<A
   return result.rows.map(mapHistory);
 }
 
-export async function resolveReviewItem(id: string, action: 'apply' | 'keep' | 'edit', manualValue?: unknown): Promise<{item: AiReviewItem; history: AiReviewHistoryItem} | null> {
+export async function resolveReviewItem(id: string, action: 'apply' | 'keep' | 'edit', manualValue?: unknown, actor = 'local-user'): Promise<{item: AiReviewItem; history: AiReviewHistoryItem} | null> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -161,6 +170,7 @@ export async function resolveReviewItem(id: string, action: 'apply' | 'keep' | '
     const items = await client.query('SELECT * FROM ai_review_items WHERE id=$1 FOR UPDATE', [id]);
     const row = items.rows[0];
     if (row.status !== 'pending') throw new ReviewConflictError('Review already resolved');
+    if (row.context_active === false) throw new ReviewConflictError('The linked review context was revoked');
     const field = row.field as ThreadAwareField;
     const column = columns[field];
     if (!column || !cases.rows[0] || cases.rows[0].excluded_at) throw new ReviewConflictError('Review case or field unavailable');
@@ -182,9 +192,9 @@ export async function resolveReviewItem(id: string, action: 'apply' | 'keep' | '
     }
     const status = action === 'apply' ? 'applied' : action === 'keep' ? 'kept' : 'edited';
     const updated = await client.query('UPDATE ai_review_items SET status=$2,resolved_at=now() WHERE id=$1 RETURNING *', [id, status]);
-    const history = await client.query(`INSERT INTO ai_review_history (id,review_item_id,message_id,case_id,field,action,previous_value,suggested_value,final_value)
-      VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb) RETURNING *`,
-    [`review-history-${randomUUID()}`, id, row.message_id, caseId, field, action, JSON.stringify(currentValue), JSON.stringify(row.suggested_value), JSON.stringify(finalValue)]);
+    const history = await client.query(`INSERT INTO ai_review_history (id,review_item_id,message_id,case_id,field,action,previous_value,suggested_value,final_value,actor)
+      VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10) RETURNING *`,
+    [`review-history-${randomUUID()}`, id, row.message_id, caseId, field, action, JSON.stringify(currentValue), JSON.stringify(row.suggested_value), JSON.stringify(finalValue), actor]);
     await syncReviewState(client, caseId);
     await client.query('COMMIT');
     return {item: mapReviewItem(updated.rows[0]), history: mapHistory(history.rows[0])};

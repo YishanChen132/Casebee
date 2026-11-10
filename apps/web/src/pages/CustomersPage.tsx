@@ -3,6 +3,7 @@ import type {CustomerDetail, CustomerSummary} from '@casebee/shared';
 import {enrichBusinessRisk, getCustomerDetail, getCustomers} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
+import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
 
 function formatDate(value: string | null) {
   return value ? new Date(value).toLocaleString('zh-TW') : '尚無案件';
@@ -137,6 +138,7 @@ export function CustomersPage({onNavigate, targetCustomerId}: CustomersPageProps
 
             {customerDetail ? (
               <div className="case-modal__body">
+                <CrossPlatformLinkPanel key={selectedCustomerId} customerId={selectedCustomerId} />
                 <section className="detail-section detail-section--hero">
                   <h3>客戶總覽</h3>
                   <div className="detail-grid">
