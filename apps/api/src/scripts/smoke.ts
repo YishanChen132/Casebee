@@ -8,7 +8,6 @@ import {findSenderEmailExclusionRule, setMessageExclusionRuleActive} from '../re
 import {createMessage, excludeMessage, excludeSenderForMessage, findAllMessages, findReplyStatusHistoryByMessageId, restoreMessage, setReplyStatus} from '../repositories/messagesRepository.js';
 import {createRagExample, deactivateRagExample, findAllRagExamples} from '../repositories/ragExamplesRepository.js';
 import {pool} from '../db/pool.js';
-import {enrichBusinessRisk} from '../services/businessRiskService.js';
 import {mapCaseStatusToStage, normalizeMissingFields, stageRequiredFields} from '@casebee/shared';
 import {analyzeMessage} from '../services/aiService.js';
 import {inferCustomerName} from '../services/customerNameInference.js';
@@ -765,12 +764,6 @@ async function main() {
   assert(deactivatedRagExample?.isActive === false, 'Expected RAG example deactivation to work.');
   await pool.query('DELETE FROM rag_examples WHERE id = $1 OR title = $2', [createdRagExample.id, 'Smoke test RAG example']);
 
-  const previousBusinessProvider = process.env.BUSINESS_REGISTRY_PROVIDER;
-  process.env.BUSINESS_REGISTRY_PROVIDER = 'mock';
-  const business = await enrichBusinessRisk({customerId: customerDetail.customer.id, taxId: '24500001', confirmed: true});
-  if (previousBusinessProvider === undefined) delete process.env.BUSINESS_REGISTRY_PROVIDER;
-  else process.env.BUSINESS_REGISTRY_PROVIDER = previousBusinessProvider;
-  assert(business.attempt?.outcome === 'mock', 'Expected explicitly simulated business check.');
 
   process.env.REPLY_OVERDUE_HOURS = '999999';
   const ruleStatus = getRuleScheduleStatus();
@@ -800,7 +793,6 @@ async function main() {
     ragExamples: ragExamples.length,
     ragDeactivate: deactivatedRagExample.isActive === false,
     gmailConfigured: gmailStatus.configured,
-    businessVerificationOutcome: business.attempt?.outcome,
     resolvedAlert: Boolean(resolvedAlert.resolvedAt),
     ruleMode: ruleStatus.mode,
     rulesChecked: rules.checkedCount,

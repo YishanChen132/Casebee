@@ -1,5 +1,5 @@
-import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, BusinessRiskSummary, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
-import type {BusinessVerificationRequest, BusinessVerificationResult, CrossPlatformLinkContext} from '@casebee/shared';
+import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
+import type {CrossPlatformLinkContext} from '@casebee/shared';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 
@@ -254,16 +254,4 @@ export function createRagExample(input: CreateRagExampleInput) {
 
 export function deactivateRagExample(id: string) {
   return patch<RagExample>(`/api/rag/examples/${id}/deactivate`, {});
-}
-
-export function getBusinessRiskSummary() {
-  return request<BusinessRiskSummary>('/api/business/risk-summary');
-}
-
-export function enrichBusinessRisk(input: BusinessVerificationRequest): Promise<BusinessVerificationResult> {
-  return post<BusinessVerificationResult>('/api/business/enrich', input);
-}
-
-export function getBusinessVerification(customerId: string): Promise<BusinessVerificationResult> {
-  return request<BusinessVerificationResult>(`/api/business/verification?customerId=${encodeURIComponent(customerId)}`);
 }

@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
-import type {BusinessRiskSummary, CaseRecord, MessageEvent} from '@casebee/shared';
-import {getBusinessRiskSummary, getCases, getMessages} from '../services/api';
+import type {CaseRecord, MessageEvent} from '@casebee/shared';
+import {getCases, getMessages} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
 
@@ -11,15 +11,13 @@ interface DashboardPageProps {
 export function DashboardPage({onNavigate}: DashboardPageProps) {
   const [cases, setCases] = useState<CaseRecord[]>([]);
   const [messages, setMessages] = useState<MessageEvent[]>([]);
-  const [businessRiskSummary, setBusinessRiskSummary] = useState<BusinessRiskSummary | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    Promise.all([getCases(), getMessages(), getBusinessRiskSummary()])
-      .then(([caseData, messageData, riskSummary]) => {
+    Promise.all([getCases(), getMessages()])
+      .then(([caseData, messageData]) => {
         setCases(caseData);
         setMessages(messageData);
-        setBusinessRiskSummary(riskSummary);
       })
       .catch((caughtError: unknown) => {
         setError(caughtError instanceof Error ? caughtError.message : '資料載入失敗');
@@ -154,21 +152,6 @@ export function DashboardPage({onNavigate}: DashboardPageProps) {
           <div className="source-row"><span>Manual</span><strong>{manualCount} 件</strong></div>
         </article>
 
-        <article className="page-card">
-          <h2>商工風險概況</h2>
-          {businessRiskSummary ? (
-            <div className="business-risk-summary">
-              <div><span>低風險</span><strong>{businessRiskSummary.low}</strong></div>
-              <div><span>中風險</span><strong>{businessRiskSummary.medium}</strong></div>
-              <div><span>高風險</span><strong>{businessRiskSummary.high}</strong></div>
-              <div><span>未驗證</span><strong>{businessRiskSummary.unverified}</strong></div>
-              <p>平均分數：{businessRiskSummary.averageScore ?? '尚無資料'}</p>
-              <button type="button" className="detail-secondary-button" onClick={() => onNavigate('customers')}>查看客戶風險</button>
-            </div>
-          ) : (
-            <p>尚未建立商工風險資料。</p>
-          )}
-        </article>
       </section>
 
       {cases.length === 0 ? (

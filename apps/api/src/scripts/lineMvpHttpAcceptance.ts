@@ -248,7 +248,7 @@ async function main() {
     const response = await http(server.port, `/api/cases/${encodeURIComponent(message.case_id)}/details`);
     assert.equal(response.status, 200);
     const detail: CaseDetail = response.json.data;
-    assert.deepEqual(Object.keys(detail).sort(), ['case', 'messages', 'alerts', 'aiExtractions', 'businessProfile', 'businessRiskScore', 'similarCases'].sort());
+     assert.deepEqual(Object.keys(detail).sort(), ['case', 'messages', 'alerts', 'aiExtractions', 'businessProfile', 'businessRiskScore', 'similarCases'].sort());
     serializable(detail);
     assert.equal(detail.case.id, message.case_id);
     assert.equal(detail.case.platform, 'LINE');
@@ -258,12 +258,12 @@ async function main() {
     r02(detail.case);
     assert.equal(detail.messages.length, 1);
     messageSchema(detail.messages[0], connectionId, message.case_id);
-    assert.equal(detail.aiExtractions.length, 1);
-    extractionSchema(detail.aiExtractions[0]);
-    r02(detail.aiExtractions[0]);
-    for (const key of ['alerts', 'similarCases'] as const) assert(Array.isArray(detail[key]), key);
-    assert.equal(detail.businessProfile, null);
-    assert.equal(detail.businessRiskScore, null);
+     assert.equal(detail.aiExtractions.length, 1);
+     extractionSchema(detail.aiExtractions[0]);
+     r02(detail.aiExtractions[0]);
+     assert.equal(detail.businessProfile, null);
+     assert.equal(detail.businessRiskScore, null);
+     for (const key of ['alerts', 'similarCases'] as const) assert(Array.isArray(detail[key]), key);
     const statusResponse = await http(server.port, '/api/integrations/line/status');
     assert.equal(statusResponse.status, 200);
     const status = await line.getLineStatus();

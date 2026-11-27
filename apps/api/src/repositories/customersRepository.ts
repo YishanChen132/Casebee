@@ -61,10 +61,10 @@ export async function findCustomerDetailById(customerId: string): Promise<Custom
        WHERE messages.excluded_at IS NULL AND (cases.customer_id = $1 OR ${scopedCustomer ? '(messages.connection_id=$2 AND messages.sender_id=$3)' : "(to_jsonb(messages)->>'connection_id' IS NULL AND messages.platform = (SELECT platform FROM customers WHERE id = $1) AND messages.sender_name = (SELECT name FROM customers WHERE id = $1))"})
        ORDER BY messages.timestamp DESC, messages.created_at DESC
        LIMIT 20`,
-       scopedCustomer ? [customerId, scopedCustomer.connection_id, scopedCustomer.external_sender_id] : [customerId],
-    ),
-    findLatestBusinessProfileByCustomerId(customerId),
-    findLatestBusinessRiskScoreByCustomerId(customerId),
+        scopedCustomer ? [customerId, scopedCustomer.connection_id, scopedCustomer.external_sender_id] : [customerId],
+     ),
+     findLatestBusinessProfileByCustomerId(customerId),
+     findLatestBusinessRiskScoreByCustomerId(customerId),
   ]);
 
   return {

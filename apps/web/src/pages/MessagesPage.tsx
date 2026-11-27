@@ -4,7 +4,6 @@ import {excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl,
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
-import {BusinessVerificationPanel} from '../components/BusinessVerificationPanel';
 
 const fieldLabels: Record<string, string> = {
   clientName: '客戶名稱',
@@ -59,7 +58,7 @@ function buildMessageNextStep(input: {hasCase: boolean; missingFields: string[];
     return {title: '先補齊缺漏資料', detail: `回覆客戶確認 ${input.missingFields.map(formatField).join('、')}，再進入報價或排程。`};
   }
   if (input.riskLevel === 'warning' || input.riskLevel === 'danger') {
-    return {title: '先處理風險提醒', detail: '此案件已有提醒或風險標記，先確認期限、範圍或商工驗證結果。'};
+    return {title: '先處理風險提醒', detail: '此案件已有提醒或風險標記，先確認期限與範圍。'};
   }
   return {title: input.hasSuggestedReply ? '可回覆並推進案件' : '前往案件看板推進', detail: input.hasSuggestedReply ? '右欄已有回覆草稿，可編輯複製後回信，接著到 Kanban 更新狀態。' : '此案件資料大致完整，可到 Kanban 更新報價、狀態或下一步。'};
 }
@@ -130,7 +129,6 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
   const [importStatus, setImportStatus] = useState('');
   const [lastResult, setLastResult] = useState<ImportPipelineResult | null>(null);
   const [selectedCaseDetail, setSelectedCaseDetail] = useState<CaseDetail | null>(null);
-  const [canonicalVerificationCase, setCanonicalVerificationCase] = useState<CaseRecord | null>(null);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<Platform | 'All'>('All');
   const [draftReply, setDraftReply] = useState('');
@@ -224,10 +222,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
     riskLevel: visibleCase?.riskLevel,
   });
 
-  const verificationOwner = selectedMessage?.caseId && canonicalVerificationCase?.id === selectedMessage.caseId ? canonicalVerificationCase : null;
-
   useEffect(() => {
-    setCanonicalVerificationCase(null);
     if (!selectedMessage?.caseId) {
       setSelectedCaseDetail(null);
       return;
@@ -240,7 +235,6 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
       .then((detail) => {
         if (isCurrent) {
           setSelectedCaseDetail(detail);
-          setCanonicalVerificationCase(detail.case);
         }
       })
       .catch(() => {
@@ -773,13 +767,6 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
           ) : (
             <p>目前沒有訊息。</p>
           )}
-          <BusinessVerificationPanel
-            customerId={verificationOwner?.customerId ?? null}
-            customerName={verificationOwner?.customerName ?? null}
-            texts={selectedMessage ? [selectedMessage.text] : []}
-            context={selectedMessage ? {messageId: selectedMessage.id, ...(selectedMessage.caseId ? {caseId: selectedMessage.caseId} : {})} : undefined}
-            disabledReason={!selectedMessage?.caseId ? '訊息尚未指派原始案件，無法確認原始客戶；不會從可見案件或額外連結推測。' : !verificationOwner ? '原始案件客戶尚未載入或無法讀取，暫停查詢。' : undefined}
-          />
           {selectedMessageIsGmail ? (
             <div className="message-exclusion-box">
               <div>

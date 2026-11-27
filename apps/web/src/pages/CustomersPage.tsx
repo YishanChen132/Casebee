@@ -4,7 +4,6 @@ import {getCustomerDetail, getCustomers} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
-import {BusinessVerificationPanel} from '../components/BusinessVerificationPanel';
 
 function formatDate(value: string | null) {
   return value ? new Date(value).toLocaleString('zh-TW') : '尚無案件';
@@ -135,12 +134,6 @@ export function CustomersPage({onNavigate, targetCustomerId}: CustomersPageProps
                   <h3>客戶決策</h3>
                   <p>{customerDecision(customerDetail)}</p>
                 </section>
-
-                <BusinessVerificationPanel
-                  customerId={customerDetail.customer.id}
-                  customerName={customerDetail.customer.name}
-                  texts={customerDetail.messages.map((message) => message.text)}
-                />
 
                 <section className="detail-section">
                   <h3>案件紀錄</h3>

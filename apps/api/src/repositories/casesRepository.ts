@@ -2,11 +2,11 @@ import {randomUUID} from 'node:crypto';
 import {normalizeDeliverables, normalizeMissingFields} from '@casebee/shared';
 import type {AiExtraction, Alert, CaseDetail, CaseRecord, Customer, Platform} from '@casebee/shared';
 import {pool} from '../db/pool.js';
+import {findLatestBusinessProfileByCustomerId, findLatestBusinessRiskScoreByCustomerId} from './businessRepository.js';
 import {findSimilarCases} from '../services/ragService.js';
 import {computeStageAwareMissingFields, extractionFromCase as stageExtractionFromCase} from '../services/missingFieldService.js';
 import {isMeaningfulDisplayText, sanitizeDisplayText} from '../services/emailBodyNormalizer.js';
 import {syncMissingFieldAlerts} from './alertsRepository.js';
-import {findLatestBusinessProfileByCustomerId, findLatestBusinessRiskScoreByCustomerId} from './businessRepository.js';
 import {mapAlert, mapCase, mapMessage} from './mappers.js';
 import {refreshCaseReviewState, ReviewConflictError} from './aiReviewRepository.js';
 

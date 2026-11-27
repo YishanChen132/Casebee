@@ -5,7 +5,6 @@ import {getCaseDetail, getCases, markCaseNonCase, resolveAlert, updateCase, upda
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
-import {BusinessVerificationPanel} from '../components/BusinessVerificationPanel';
 
 const caseStatuses: CaseStatus[] = ['潛在詢問', '需求確認中', '已報價', '等待回覆', '已確認合作', '進行中', '等待素材', '待修改', '待交付', '已完成', '已流失'];
 
@@ -69,7 +68,7 @@ function buildCaseNextSteps(caseDetail: CaseDetail) {
   if (caseDetail.case.missingFields.length > 0) {
     steps.push(`補齊 ${caseDetail.case.missingFields.map(formatMissingField).join('、')}`);
   }
-  steps.push('報價前人工確認客戶歸屬、商工/統編與付款條件');
+  steps.push('報價前人工確認客戶歸屬與付款條件');
   if (caseDetail.alerts.some((alert) => !alert.resolvedAt)) {
     steps.push('處理未完成規則提醒');
   }
@@ -414,13 +413,6 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                     <div className="tag-row">{caseDetail.case.missingFields.map((field) => <span key={field}>{formatMissingField(field)}</span>)}</div>
                   ) : <p>目前沒有缺少欄位。</p>}
                 </section>
-
-                <BusinessVerificationPanel
-                  customerId={caseDetail.case.customerId}
-                  customerName={caseDetail.case.customerName}
-                  texts={caseDetail.messages.filter((message) => message.caseId === caseDetail.case.id).map((message) => message.text)}
-                  context={{caseId: caseDetail.case.id}}
-                />
 
                 <section className="detail-section">
                   <h3>訊息紀錄</h3>
