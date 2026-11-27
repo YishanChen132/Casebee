@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import {normalizeDeliverables} from '@casebee/shared';
 import type {CrossPlatformLinkContext, MessageEvent} from '@casebee/shared';
 import {linkingApi} from '../services/api';
 
@@ -17,6 +18,7 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
   const [caseTargetId, setCaseTargetId] = useState(caseId ?? '');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [edit, setEdit] = useState<{id: string; version: number; value: string} | null>(null);
   const generation = useRef(0);
 
   useEffect(() => {
@@ -26,6 +28,7 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
     setCustomerTargetId(customerId ?? '');
     setCaseTargetId(caseId ?? '');
     setNotice('');
+    setEdit(null);
     setBusy(false);
     return () => { generation.current += 1; };
   }, [customerId, caseId, messageId]);
@@ -65,11 +68,13 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
       const next = await linkingApi.context(token);
       if (generation.current !== current) return;
       setContext(next);
+      setEdit(null);
       setNotice(operation ? '已儲存並重新載入授權資料。' : '已載入授權資料。');
       if (operation && refreshParent) await onChanged?.();
     } catch (error) {
       if (generation.current !== current) return;
       setContext(null);
+      setEdit(null);
       setNotice(error instanceof Error ? `連結操作失敗：${error.message.replaceAll(token, '[已隱藏]')}` : '連結操作失敗。');
     } finally {
       if (generation.current === current) setBusy(false);
@@ -102,7 +107,7 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
     !observedCaseLink?.active);
 
   return (
-    <section className="detail-section">
+    <section className="detail-section cross-platform-link-panel">
       <h3>跨平台連結與解除</h3>
       <p>須由伺服器啟用並授權操作人員。請手動載入；權杖僅保留於此面板的記憶體，不會儲存。切換客戶、案件或訊息後須重新載入。</p>
       <p>別名與附加連結保留原始客戶卡片、case_id 與原始統計，目標客戶可檢視關聯訊息。解除連結不會還原人工已採用的欄位。</p>
@@ -115,6 +120,7 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
           setCustomerTargetId(customerId ?? '');
           setCaseTargetId(caseId ?? '');
           setNotice('');
+          setEdit(null);
           setBusy(false);
         }} />
       </label>
@@ -182,7 +188,7 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
           const message = ctx.messages.find((item) => item.id === link.messageId);
           const actionable = Boolean(message && ctx.cases.some((item) => item.id === link.targetCaseId));
           const details = `來源：${message ? sourceLabel(message) : '未授權'}\n原始案件：${caseLabel(link.originalCaseId)}\n附加目標：${caseLabel(link.targetCaseId)}\n連結：${link.id}，版本 ${link.version}`;
-          const reviews = ctx.reviews.filter((review) => review.contextLinkId === link.id && review.caseId === link.targetCaseId && review.messageId === link.messageId && review.status === 'pending');
+          const reviews = ctx.reviews.filter((review) => review.contextLinkId === link.id && review.caseId === link.targetCaseId && review.messageId === link.messageId);
           return <article key={link.id} className="detail-card">
             <strong>{link.active ? '生效中' : '已解除'} / {link.id} / 版本 {link.version}</strong>
             {message ? preview(message) : <p>來源訊息不在授權資料範圍。</p>}
@@ -194,16 +200,56 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
             <button type="button" disabled={busy || !link.active || !actionable} onClick={() => {
               if (confirm('將連結佐證送交既有 AI 審核？若有已過期的待審項目，此次明確重新提出會以目前資料重設審核基準，並將前後值與擷取資訊封存至操作紀錄；連結版本也會更新。不會自動採用或更新案件欄位，仍須另行人工確認。', details)) void run(() => linkingApi.propose(token, link.id, link.version));
             }}>提出佐證供審核</button>
-            <p>此連結可處理的待審項目：{link.active && actionable ? reviews.filter((review) => !review.isStale).length : 0}。已過期項目僅供檢視；手動編輯欄位請回案件詳情。</p>
-            {reviews.map((review) => <div key={review.id} className="detail-card">
-              <strong>{review.field} / 待確認{review.isStale ? ' / 已過期' : ''}</strong>
+            <p>此連結可處理的待審項目：{link.active && actionable ? reviews.filter((review) => review.status === 'pending' && !review.isStale).length : 0}。已過期項目須重新載入並明確重新提出佐證後審核。</p>
+            {reviews.map((review) => {
+              const target = ctx.cases.find((item) => item.id === review.caseId);
+              const currentValue = target?.[review.field === 'caseStatus' ? 'status' : review.field as keyof typeof target];
+              const disabled = busy || !link.active || !actionable || review.isStale;
+              return <div key={review.id} className="detail-card">
+              <strong>{review.field} / {review.status === 'pending' ? '待確認' : review.status}{review.isStale ? ' / 已過期' : ''}</strong>
               <p>審核：{review.id} / 擷取：{review.extractionId ?? '無'}</p>
               <p>既有值：{JSON.stringify(review.existingValue) ?? '無'}</p>
+              <p>目前案件欄位值：{JSON.stringify(currentValue) ?? '無'}</p>
               <p>建議值：{JSON.stringify(review.suggestedValue) ?? '無'}</p>
-              {(['apply', 'keep'] as const).map((action) => <button key={action} type="button" disabled={busy || !link.active || !actionable || review.isStale} onClick={() => {
+              <p>決策狀態：{review.status}</p>
+              {review.status === 'pending' ? <>
+              {(['apply', 'keep'] as const).map((action) => <button key={action} type="button" disabled={disabled} onClick={() => {
                 if (confirm(action === 'apply' ? '將審核建議值套用至目標欄位？' : '保留目標欄位既有值？', `${details}\n欄位：${review.field}\n既有值：${JSON.stringify(review.existingValue)}\n建議值：${JSON.stringify(review.suggestedValue)}`)) void run(() => linkingApi.resolve(token, review.id, action, link.version), true);
               }}>{action === 'apply' ? '採用建議值' : '保留既有值'}</button>)}
-            </div>)}
+              <button type="button" disabled={disabled} onClick={() => {
+                setEdit({id: review.id, version: link.version, value: typeof review.suggestedValue === 'string' ? review.suggestedValue : JSON.stringify(review.suggestedValue, null, 2) ?? ''});
+              }}>修改後採用</button>
+              {edit?.id === review.id ? <div className="linked-review-editor">
+                <label>修改後的值（{review.field}）
+                  <textarea value={edit.value} disabled={disabled} inputMode={review.field === 'quoteAmount' ? 'numeric' : undefined} onChange={(event) => setEdit({...edit, value: event.target.value})} />
+                </label>
+                {review.field === 'deliverables' || review.field === 'missingFields' ? <p>請輸入 JSON；交付項目使用 name、quantity、unit，null 表示清除。</p> : null}
+                <button type="button" disabled={disabled || !edit.value.trim()} onClick={() => {
+                  let value: unknown = edit.value;
+                  try {
+                    if (review.field === 'quoteAmount') {
+                      value = Number(edit.value);
+                      if (!Number.isSafeInteger(value) || Number(value) < 0) throw new Error('報價必須為非負安全整數。');
+                    } else if (review.field === 'deliverables') {
+                      const parsed: unknown = JSON.parse(edit.value);
+                      value = normalizeDeliverables(parsed);
+                      if (parsed !== null && value === null) throw new Error('交付項目格式不正確，請檢查 name、quantity、unit。');
+                    } else if (review.field === 'missingFields') {
+                      value = JSON.parse(edit.value);
+                      if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) throw new Error('缺少欄位必須為字串陣列。');
+                    }
+                  } catch (error) {
+                    setNotice(error instanceof SyntaxError ? 'JSON 格式不正確。' : error instanceof Error ? error.message : '修改值格式不正確。');
+                    return;
+                  }
+                  if (confirm('確認修改後採用至目標欄位？', `${details}\n欄位：${review.field}\n目前案件欄位值：${JSON.stringify(currentValue)}\nAI 建議值：${JSON.stringify(review.suggestedValue)}\n修改後的值：${JSON.stringify(value)}`)) {
+                    void run(() => linkingApi.resolve(token, review.id, 'edit', edit.version, value), true);
+                  }
+                }}>送出修改</button>
+                <button type="button" disabled={busy} onClick={() => setEdit(null)}>取消修改</button>
+              </div> : null}
+              </> : null}
+            </div>;})}
           </article>;
         })}
         <h4>連結操作紀錄</h4>

@@ -17,6 +17,8 @@ export type GcisBusinessRegistryRecord = Omit<BusinessProfile, 'id' | 'customerI
 
 const defaultCompanyProfileEndpoint = 'https://data.gcis.nat.gov.tw/od/data/api/5F64D864-61CB-4D0D-8AD9-492047CC1EA6';
 
+export class GcisConfigurationError extends Error {}
+
 function numberOrNull(value: string | number | undefined) {
   if (value === undefined || value === '') {
     return null;
@@ -28,14 +30,18 @@ function numberOrNull(value: string | number | undefined) {
 
 function rocDateToIso(value: string | undefined) {
   const text = value?.trim();
-  if (!text || !/^\d{7}$/.test(text)) {
+  if (!text) {
     return null;
   }
+  if (!/^\d{7}$/.test(text)) throw new Error('invalid_response');
 
   const year = Number(text.slice(0, 3)) + 1911;
   const month = text.slice(3, 5);
   const day = text.slice(5, 7);
-  return `${year}-${month}-${day}`;
+  const iso = `${year}-${month}-${day}`;
+  const date = new Date(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso) throw new Error('invalid_response');
+  return iso;
 }
 
 function mapCompanyRecord(record: GcisCompanyRecord): GcisBusinessRegistryRecord | null {
@@ -67,20 +73,43 @@ export async function findGcisBusinessProfile(query: {taxId?: string}) {
   }
 
   const endpoint = process.env.GCIS_COMPANY_PROFILE_ENDPOINT ?? defaultCompanyProfileEndpoint;
-  const url = new URL(endpoint);
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+  } catch {
+    throw new GcisConfigurationError('invalid_endpoint');
+  }
   url.searchParams.set('$format', 'json');
   url.searchParams.set('$filter', `Business_Accounting_NO eq ${query.taxId}`);
   url.searchParams.set('$top', '1');
 
   const response = await fetch(url, {signal: AbortSignal.timeout(10000)});
   if (!response.ok) {
-    throw new Error(`GCIS lookup failed with HTTP ${response.status}`);
+    throw new Error(`http_${response.status}`);
   }
 
   const data = (await response.json()) as unknown;
-  if (!Array.isArray(data) || !data[0]) {
+  if (!Array.isArray(data)) throw new Error('invalid_response');
+  if (data.length === 0) {
     return null;
   }
 
-  return mapCompanyRecord(data[0] as GcisCompanyRecord);
+  const record = data[0];
+  if (!record || typeof record !== 'object' || record.Business_Accounting_NO !== query.taxId
+    || typeof record.Company_Name !== 'string' || !record.Company_Name.trim()) {
+    throw new Error('invalid_response');
+  }
+  for (const key of ['Company_Status_Desc', 'Responsible_Name', 'Company_Location',
+    'Register_Organization_Desc', 'Company_Setup_Date', 'Change_Of_Approval_Data']) {
+    if (record[key] !== undefined && typeof record[key] !== 'string') throw new Error('invalid_response');
+  }
+  for (const key of ['Capital_Stock_Amount', 'Paid_In_Capital_Amount']) {
+    const value = record[key];
+    if (value !== undefined && value !== '' && ((typeof value !== 'number' && typeof value !== 'string')
+      || !/^\d+(?:\.\d+)?$/.test(String(value)) || !Number.isFinite(Number(value)))) {
+      throw new Error('invalid_response');
+    }
+  }
+  return mapCompanyRecord(record as GcisCompanyRecord);
 }

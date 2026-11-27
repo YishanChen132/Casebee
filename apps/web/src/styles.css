@@ -184,6 +184,13 @@ button, input, textarea, select { font: inherit; }
 .detail-section--hero { grid-column: 1 / -1; }
 .detail-section h3 { margin: 0; font-size: 13px; }
 .detail-section p { margin: 0; color: var(--text-secondary); font-size: 12px; }
+.cross-platform-link-panel { min-width: 0; overflow-wrap: anywhere; }
+.cross-platform-link-panel * { min-width: 0; }
+.cross-platform-link-panel label { display: grid; gap: 4px; }
+.cross-platform-link-panel input, .cross-platform-link-panel select { width: 100%; max-width: 100%; }
+.cross-platform-link-panel .linked-review-editor { display: grid; gap: 6px; }
+.cross-platform-link-panel textarea { width: 100%; max-width: 100%; min-height: 80px; resize: vertical; }
+.cross-platform-link-panel pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-edit-section label { display: grid; gap: 4px; color: var(--text-secondary); font-size: 12px; }
 .detail-edit-section input, .detail-edit-section select, .detail-edit-section textarea { width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 7px 8px; color: var(--text-primary); font-size: 13px; }
 .detail-edit-section textarea { min-height: 86px; resize: vertical; }
@@ -192,6 +199,12 @@ button, input, textarea, select { font: inherit; }
 .detail-edit-section button:disabled, .detail-secondary-button:disabled { cursor: not-allowed; opacity: 0.55; }
 .detail-grid { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 7px 10px; font-size: 13px; }
 .detail-grid span { color: var(--text-secondary); }
+.business-verification-panel { min-width: 0; grid-column: 1 / -1; }
+.business-verification-panel fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.business-verification-panel legend { color: var(--text-secondary); font-size: 12px; }
+.business-verification-panel .detail-grid strong { overflow-wrap: anywhere; }
+.business-verification-panel .business-verification-panel__confirmation { display: flex; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
+.business-verification-panel__confirmation input[type="checkbox"] { flex: 0 0 auto; width: auto; margin-top: 2px; }
 .detail-card { display: grid; gap: 6px; border-radius: 8px; background: var(--surface); padding: 10px; border: 1px solid var(--border); }
 .detail-card__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .detail-card__top span { color: var(--success); font-size: 12px; }

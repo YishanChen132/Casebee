@@ -1,5 +1,21 @@
 # Development Log
 
+## 2026-11-27 - Isolated Linking Browser Acceptance
+
+### Completed
+- Added pinned Playwright test tooling and a Chromium-only browser acceptance command, `npm run test:browser:links`.
+- Exercised real local API/Vite processes using synthetic fixtures and a newly created disposable database; no real integration credentials or application data were used.
+- Fixed reproduced linking-panel clipping with scoped intrinsic-width constraints and wrapping, preserving existing UI structure.
+- Recorded 19 masked screenshots and detailed evidence in `docs/27-linking-browser-acceptance.md`.
+
+### Verification And Limits
+- Initial Chromium rerun: five requested flows passed, one was partial because the linked-review `edited` UI was missing. The follow-up implementation added the minimal existing-API editor and the final rerun passed all six flows.
+- Linked Review now supports an explicit edited decision in the existing panel. It submits a validated value with the observed link version; the backend keeps its existing transaction, permission, baseline and audit protections. No new endpoint, table or authorization bypass was added.
+- The final run verified quote editing on desktop and structured deliverables editing on mobile, including status, exact audit values, invalid input, cancellation, duplicate-submit protection and stale baseline/link-version 409 handling.
+- Layout checks passed after the scoped fix: modal horizontal overflow changed from 368/1407 to 368/368 CSS pixels.
+- Playwright/Chromium were installed in WSL. The user installed the required ALSA library after noninteractive sudo was unavailable; no broad system upgrade was performed by the agent.
+- Both browser-run databases were dropped and owned browser/API/Vite processes stopped. The previous eight backend suites, typecheck and build were not rerun. No push or deployment.
+
 ## 2026-10-12 - P4-B Exclusion Management and Recovery
 
 ### Completed

@@ -765,8 +765,12 @@ async function main() {
   assert(deactivatedRagExample?.isActive === false, 'Expected RAG example deactivation to work.');
   await pool.query('DELETE FROM rag_examples WHERE id = $1 OR title = $2', [createdRagExample.id, 'Smoke test RAG example']);
 
-  const business = await enrichBusinessRisk({customerName: '晴天行銷', taxId: '24500001'});
-  assert(business.riskScore.score >= 0, 'Expected business risk score.');
+  const previousBusinessProvider = process.env.BUSINESS_REGISTRY_PROVIDER;
+  process.env.BUSINESS_REGISTRY_PROVIDER = 'mock';
+  const business = await enrichBusinessRisk({customerId: customerDetail.customer.id, taxId: '24500001', confirmed: true});
+  if (previousBusinessProvider === undefined) delete process.env.BUSINESS_REGISTRY_PROVIDER;
+  else process.env.BUSINESS_REGISTRY_PROVIDER = previousBusinessProvider;
+  assert(business.attempt?.outcome === 'mock', 'Expected explicitly simulated business check.');
 
   process.env.REPLY_OVERDUE_HOURS = '999999';
   const ruleStatus = getRuleScheduleStatus();
@@ -796,7 +800,7 @@ async function main() {
     ragExamples: ragExamples.length,
     ragDeactivate: deactivatedRagExample.isActive === false,
     gmailConfigured: gmailStatus.configured,
-    businessRiskScore: business.riskScore.score,
+    businessVerificationOutcome: business.attempt?.outcome,
     resolvedAlert: Boolean(resolvedAlert.resolvedAt),
     ruleMode: ruleStatus.mode,
     rulesChecked: rules.checkedCount,

@@ -1,7 +1,7 @@
 import cors from 'cors';
 import express from 'express';
 import {normalizeDeliverables} from '@casebee/shared';
-import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
+import type {BusinessVerificationRequest, CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
 import './config/env.js';
 import {checkDatabase} from './db/pool.js';
 import {resolveAlert} from './repositories/alertsRepository.js';
@@ -12,7 +12,7 @@ import {excludeMessage, excludeSenderForMessage, findAllMessages, findReplyStatu
 import {findAllMessageExclusionRules, setMessageExclusionRuleActive} from './repositories/messageExclusionRulesRepository.js';
 import {createRagExample, deactivateRagExample, findAllRagExamples} from './repositories/ragExamplesRepository.js';
 import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewItem, ReviewConflictError} from './repositories/aiReviewRepository.js';
-import {enrichBusinessRisk, getBusinessRiskSummary} from './services/businessRiskService.js';
+import {BusinessVerificationInputError, enrichBusinessRisk, getBusinessRiskSummary, getBusinessVerification} from './services/businessRiskService.js';
 import {importDemoMessages} from './services/demoImportService.js';
 import {createGmailAuthUrl, getGmailStatus, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages} from './services/gmailService.js';
 import {startGmailPollingScheduler} from './services/gmailPollingScheduler.js';
@@ -474,23 +474,22 @@ app.get('/api/business/risk-summary', async (_request, response) => {
 });
 
 app.post('/api/business/enrich', async (request, response) => {
-  const payload = request.body as {customerName?: string; taxId?: string; customerId?: string};
+  try {
+    response.status(201).json({data: await enrichBusinessRisk(request.body as BusinessVerificationRequest)});
+  } catch (error) {
+    response.status(error instanceof BusinessVerificationInputError ? 400 : 500).json({error: {message: error instanceof Error ? error.message : 'Failed to enrich business risk'}});
+  }
+});
 
-  if (!payload.customerName && !payload.taxId) {
-    response.status(400).json({error: {message: 'customerName or taxId is required'}});
+app.get('/api/business/verification', async (request, response) => {
+  if (typeof request.query.customerId !== 'string' || !request.query.customerId) {
+    response.status(400).json({error: {message: 'customerId is required'}});
     return;
   }
-
   try {
-    response.status(201).json({
-      data: await enrichBusinessRisk({
-        customerName: payload.customerName ?? payload.taxId ?? '未命名客戶',
-        taxId: payload.taxId,
-        customerId: payload.customerId ?? null,
-      }),
-    });
-  } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to enrich business risk'}});
+    response.json({data: await getBusinessVerification(request.query.customerId)});
+  } catch {
+    response.status(500).json({error: {message: 'Failed to load business verification'}});
   }
 });
 

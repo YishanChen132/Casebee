@@ -500,6 +500,33 @@ export interface BusinessRiskFactor {
   scoreDelta: number;
 }
 
+export interface BusinessVerificationRequest {
+  customerId: string;
+  taxId: string;
+  confirmed: true;
+  context?: {messageId?: string; caseId?: string};
+}
+
+export interface BusinessVerificationAttempt {
+  id: string;
+  customerId: string;
+  taxId: string;
+  requestedProvider: 'gcis' | 'mock';
+  outcome: 'success' | 'not_found' | 'error' | 'not_queried' | 'mock';
+  errorCode: string | null;
+  requestOccurred: boolean;
+  startedAt: string;
+  completedAt: string;
+  profile: BusinessProfile | null;
+  retained: boolean;
+}
+
+export interface BusinessVerificationResult {
+  profile: BusinessProfile | null;
+  riskScore: BusinessRiskScore | null;
+  attempt: BusinessVerificationAttempt | null;
+}
+
 export interface BusinessRiskScore {
   id: string;
   customerId: string | null;

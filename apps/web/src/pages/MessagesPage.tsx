@@ -1,9 +1,10 @@
 import {useEffect, useState} from 'react';
-import type {AiReviewDetail, AiReviewItem, BusinessProfile, BusinessRiskScore, CaseDetail, Deliverable, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
-import {enrichBusinessRisk, excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
+import type {AiReviewDetail, AiReviewItem, CaseDetail, CaseRecord, Deliverable, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
+import {excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
+import {BusinessVerificationPanel} from '../components/BusinessVerificationPanel';
 
 const fieldLabels: Record<string, string> = {
   clientName: '客戶名稱',
@@ -129,8 +130,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
   const [importStatus, setImportStatus] = useState('');
   const [lastResult, setLastResult] = useState<ImportPipelineResult | null>(null);
   const [selectedCaseDetail, setSelectedCaseDetail] = useState<CaseDetail | null>(null);
-  const [businessRisk, setBusinessRisk] = useState<{profile: BusinessProfile | null; riskScore: BusinessRiskScore; provider: string} | null>(null);
-  const [businessRiskStatus, setBusinessRiskStatus] = useState('');
+  const [canonicalVerificationCase, setCanonicalVerificationCase] = useState<CaseRecord | null>(null);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<Platform | 'All'>('All');
   const [draftReply, setDraftReply] = useState('');
@@ -224,9 +224,10 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
     riskLevel: visibleCase?.riskLevel,
   });
 
-  const selectedTaxId = selectedMessage?.text.match(/\b\d{8}\b/)?.[0];
+  const verificationOwner = selectedMessage?.caseId && canonicalVerificationCase?.id === selectedMessage.caseId ? canonicalVerificationCase : null;
 
   useEffect(() => {
+    setCanonicalVerificationCase(null);
     if (!selectedMessage?.caseId) {
       setSelectedCaseDetail(null);
       return;
@@ -235,10 +236,11 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
     let isCurrent = true;
     setSelectedCaseDetail(null);
     setDraftReply('');
-    getCaseDetail(selectedMessage.caseId)
+    getCaseDetail(selectedMessage.caseId, {includeExcluded: true})
       .then((detail) => {
         if (isCurrent) {
           setSelectedCaseDetail(detail);
+          setCanonicalVerificationCase(detail.case);
         }
       })
       .catch(() => {
@@ -277,35 +279,6 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
       isCurrent = false;
     };
   }, [selectedMessage?.id]);
-
-  useEffect(() => {
-    const customerName = visibleExtraction?.clientName ?? selectedMessage?.senderName;
-    if (!customerName) {
-      setBusinessRisk(null);
-      setBusinessRiskStatus('');
-      return;
-    }
-
-    let isCurrent = true;
-    setBusinessRisk(null);
-    setBusinessRiskStatus('商工風險自動查詢中...');
-    enrichBusinessRisk({customerName, taxId: selectedTaxId})
-      .then((result) => {
-        if (isCurrent) {
-          setBusinessRisk(result);
-          setBusinessRiskStatus(`已自動查詢商工風險，來源：${result.provider}`);
-        }
-      })
-      .catch((error) => {
-        if (isCurrent) {
-          setBusinessRiskStatus(error instanceof Error ? error.message : '商工風險查詢失敗');
-        }
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [selectedMessage?.id, selectedTaxId, visibleExtraction?.clientName, selectedMessage?.senderName]);
 
   const handleGmailSync = async () => {
     setIsSyncingGmail(true);
@@ -348,7 +321,6 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
       const result = await importMessage({platform, senderName, text});
       setImportStatus(`已建立案件：${displayText(result.case.title, '未命名案件')}，提醒 ${result.alerts.length} 則`);
       setLastResult(result);
-      setBusinessRisk(null);
       await refreshMessageLists();
     } catch (error) {
       setImportStatus(error instanceof Error ? error.message : '匯入失敗');
@@ -596,7 +568,7 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
           </details>
 
             {filteredMessages.map((message) => (
-            <button key={message.id} type="button" className={selectedMessage?.id === message.id ? 'message-thread-card message-thread-card--active' : 'message-thread-card'} onClick={() => { setSelectedMessageId(message.id); setLastResult(null); setBusinessRisk(null); setExcludeStatus(''); }}>
+            <button key={message.id} type="button" className={selectedMessage?.id === message.id ? 'message-thread-card message-thread-card--active' : 'message-thread-card'} onClick={() => { setSelectedMessageId(message.id); setLastResult(null); setExcludeStatus(''); }}>
               <div className="message-thread-card__top">
                 <span>{message.platform}</span>
                 <small>{new Date(message.timestamp).toLocaleString('zh-TW', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})}</small>
@@ -760,22 +732,6 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
                   ) : <small>尚無狀態變更紀錄。</small>}
                 </section>
               ) : null}
-              <div className="business-risk-panel">
-                <div className="business-risk-panel__header">
-                  <h3>商工驗證風險分數</h3>
-                </div>
-                {businessRisk ? (
-                  <div className={`business-risk-score business-risk-score--${businessRisk.riskScore.riskLevel}`}>
-                    <strong>{businessRisk.riskScore.score}</strong>
-                    <span>{businessRisk.riskScore.riskLevel}</span>
-                    <p>{businessRisk.profile ? `${businessRisk.profile.businessName}｜${businessRisk.profile.statusDesc ?? '狀態不明'}｜資本額 ${businessRisk.profile.capitalAmount?.toLocaleString() ?? '未揭露'}` : '查無商工資料，請確認統編是否正確，或向客戶索取統編後再查。'}</p>
-                    {[...businessRisk.riskScore.positiveFactors, ...businessRisk.riskScore.negativeFactors].map((factor) => (
-                      <small key={`${factor.type}-${factor.label}`}>{factor.label} ({factor.scoreDelta > 0 ? '+' : ''}{factor.scoreDelta})</small>
-                    ))}
-                  </div>
-                ) : <p>{businessRiskStatus || (selectedTaxId ? `可用訊息中的統編 ${selectedTaxId} 查詢。` : '訊息未提供統編時，系統會用客戶名稱嘗試查詢；若查無資料會顯示未驗證結果。')}</p>}
-                {businessRisk && businessRiskStatus ? <p>{businessRiskStatus}</p> : null}
-              </div>
               <div className="alerts-list">
                 <h3>規則提醒</h3>
                 {visibleAlerts.length > 0 ? visibleAlerts.map((alert) => (
@@ -817,6 +773,13 @@ export function MessagesPage({onNavigate, targetMessageId}: MessagesPageProps) {
           ) : (
             <p>目前沒有訊息。</p>
           )}
+          <BusinessVerificationPanel
+            customerId={verificationOwner?.customerId ?? null}
+            customerName={verificationOwner?.customerName ?? null}
+            texts={selectedMessage ? [selectedMessage.text] : []}
+            context={selectedMessage ? {messageId: selectedMessage.id, ...(selectedMessage.caseId ? {caseId: selectedMessage.caseId} : {})} : undefined}
+            disabledReason={!selectedMessage?.caseId ? '訊息尚未指派原始案件，無法確認原始客戶；不會從可見案件或額外連結推測。' : !verificationOwner ? '原始案件客戶尚未載入或無法讀取，暫停查詢。' : undefined}
+          />
           {selectedMessageIsGmail ? (
             <div className="message-exclusion-box">
               <div>

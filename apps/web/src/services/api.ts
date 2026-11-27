@@ -1,5 +1,5 @@
-import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, BusinessProfile, BusinessRiskScore, BusinessRiskSummary, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
-import type {CrossPlatformLinkContext} from '@casebee/shared';
+import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, BusinessRiskSummary, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
+import type {BusinessVerificationRequest, BusinessVerificationResult, CrossPlatformLinkContext} from '@casebee/shared';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 
@@ -37,8 +37,8 @@ export const linkingApi = {
     linkingRequest<unknown>(token, `/case-links/${encodeURIComponent(id)}/unlink`, {expectedVersion, confirmed: true}),
   propose: (token: string, id: string, expectedVersion: number) =>
     linkingRequest<unknown>(token, `/case-links/${encodeURIComponent(id)}/propose`, {expectedVersion, confirmed: true}),
-  resolve: (token: string, id: string, action: 'apply' | 'keep', expectedLinkVersion: number) =>
-    linkingRequest<unknown>(token, `/reviews/${encodeURIComponent(id)}/resolve`, {action, expectedLinkVersion}),
+  resolve: (token: string, id: string, action: 'apply' | 'keep' | 'edit', expectedLinkVersion: number, value?: unknown) =>
+    linkingRequest<{item: AiReviewItem; history: AiReviewHistoryItem}>(token, `/reviews/${encodeURIComponent(id)}/resolve`, {action, expectedLinkVersion, ...(action === 'edit' ? {value} : {})}),
 };
 
 interface ApiResponse<T> {
@@ -260,6 +260,10 @@ export function getBusinessRiskSummary() {
   return request<BusinessRiskSummary>('/api/business/risk-summary');
 }
 
-export function enrichBusinessRisk(input: {customerName: string; taxId?: string; customerId?: string}) {
-  return post<{profile: BusinessProfile | null; riskScore: BusinessRiskScore; provider: string}>('/api/business/enrich', input);
+export function enrichBusinessRisk(input: BusinessVerificationRequest): Promise<BusinessVerificationResult> {
+  return post<BusinessVerificationResult>('/api/business/enrich', input);
+}
+
+export function getBusinessVerification(customerId: string): Promise<BusinessVerificationResult> {
+  return request<BusinessVerificationResult>(`/api/business/verification?customerId=${encodeURIComponent(customerId)}`);
 }

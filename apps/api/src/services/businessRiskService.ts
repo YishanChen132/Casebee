@@ -1,107 +1,91 @@
-import type {BusinessProfile, BusinessRiskFactor, BusinessRiskScore} from '@casebee/shared';
+import {randomUUID} from 'node:crypto';
+import type {BusinessProfile, BusinessRiskScore, BusinessVerificationAttempt, BusinessVerificationRequest, BusinessVerificationResult} from '@casebee/shared';
+import {pool, withDatabaseTransaction} from '../db/pool.js';
 import {findMockBusinessProfile} from '../data/mockBusinessRegistry.js';
-import {createBusinessRiskScore, getBusinessRiskSummary, upsertBusinessProfile} from '../repositories/businessRepository.js';
-import {findOrCreateCustomer} from '../repositories/customersRepository.js';
-import {findGcisBusinessProfile} from './gcisBusinessRegistryProvider.js';
+import {createBusinessRiskScore, findLatestBusinessProfileByCustomerId, getBusinessRiskSummary, getBusinessVerification, saveBusinessVerificationAttempt, upsertBusinessProfile} from '../repositories/businessRepository.js';
+import {findGcisBusinessProfile, GcisConfigurationError} from './gcisBusinessRegistryProvider.js';
 
-function clampScore(score: number) {
-  return Math.max(0, Math.min(100, score));
-}
+export class BusinessVerificationInputError extends Error {}
 
-function riskLevelFromScore(score: number): BusinessRiskScore['riskLevel'] {
-  if (score >= 80) {
-    return 'low';
-  }
-  if (score >= 50) {
-    return 'medium';
-  }
-  return 'high';
-}
-
-function yearFromDateText(dateText: string | null) {
-  if (!dateText) {
-    return null;
-  }
-  const year = Number(dateText.slice(0, 4));
-  return Number.isFinite(year) ? year : null;
-}
-
+// Registry facts cannot establish the sender's identity or predict cooperation/payment safety.
 export function calculateBusinessRisk(profile: BusinessProfile): Omit<BusinessRiskScore, 'id' | 'calculatedAt'> {
-  let score = 50;
-  const positiveFactors: BusinessRiskFactor[] = [];
-  const negativeFactors: BusinessRiskFactor[] = [];
-
-  const addFactor = (target: BusinessRiskFactor[], type: string, label: string, scoreDelta: number) => {
-    target.push({type, label, scoreDelta});
-    score += scoreDelta;
-  };
-
-  if (profile.statusDesc?.includes('核准') || profile.statusCode === '01') {
-    addFactor(positiveFactors, 'active_status', '登記狀態正常', 20);
-  } else if (profile.statusDesc?.includes('解散') || profile.statusDesc?.includes('廢止') || profile.statusDesc?.includes('撤銷')) {
-    addFactor(negativeFactors, 'inactive_status', `登記狀態為${profile.statusDesc}`, -45);
-  } else {
-    addFactor(negativeFactors, 'unknown_status', '登記狀態不明', -15);
-  }
-
-  if (profile.businessAccountingNo) {
-    addFactor(positiveFactors, 'tax_id_verified', '統一編號可驗證', 10);
-  } else {
-    addFactor(negativeFactors, 'missing_tax_id', '尚未取得統一編號', -10);
-  }
-
-  if (profile.capitalAmount !== null && profile.capitalAmount >= 1000000) {
-    addFactor(positiveFactors, 'capital_sufficient', '資本額高於 100 萬', 10);
-  } else if (profile.capitalAmount !== null && profile.capitalAmount < 200000) {
-    addFactor(negativeFactors, 'low_capital', '資本額偏低', -10);
-  } else if (profile.capitalAmount === null) {
-    addFactor(negativeFactors, 'missing_capital', '缺少資本額資料', -5);
-  }
-
-  const setupYear = yearFromDateText(profile.setupDate);
-  const currentYear = new Date().getFullYear();
-  if (setupYear && currentYear - setupYear >= 3) {
-    addFactor(positiveFactors, 'stable_age', '成立超過 3 年', 10);
-  } else if (setupYear && currentYear - setupYear < 1) {
-    addFactor(negativeFactors, 'new_business', '成立未滿 1 年', -8);
-  }
-
-  const finalScore = clampScore(score);
   return {
-    customerId: profile.customerId,
-    businessProfileId: profile.id,
-    score: finalScore,
-    riskLevel: riskLevelFromScore(finalScore),
-    positiveFactors,
-    negativeFactors,
+    customerId: profile.customerId, businessProfileId: profile.id, score: 0, riskLevel: 'unverified',
+    positiveFactors: [],
+    negativeFactors: [{type: 'registry_only', label: '登記資料不代表寄件者身分或合作安全；Mock 為模擬資料', scoreDelta: 0}],
   };
 }
 
-export async function enrichBusinessRisk(input: {customerName: string; taxId?: string; customerId?: string | null}) {
-  const customer = input.customerId
-    ? null
-    : await findOrCreateCustomer({name: input.customerName, platform: 'Manual', contactHandle: input.taxId ?? input.customerName});
-  const customerId = input.customerId ?? customer?.id ?? null;
-  const provider = process.env.BUSINESS_REGISTRY_PROVIDER ?? 'mock';
-  const gcisRecord = provider === 'gcis' ? await findGcisBusinessProfile({taxId: input.taxId}).catch(() => null) : null;
-  const registryRecord = gcisRecord ?? findMockBusinessProfile({name: input.customerName, taxId: input.taxId});
-  const providerName = gcisRecord ? 'gcis' : 'mock';
-
-  if (!registryRecord) {
-    const riskScore = await createBusinessRiskScore({
-      customerId,
-      businessProfileId: null,
-      score: 35,
-      riskLevel: 'unverified',
-      positiveFactors: [],
-      negativeFactors: [{type: 'not_found', label: '查無商工登記資料，建議索取統編或人工確認', scoreDelta: -25}],
-    });
-    return {profile: null, riskScore, provider: providerName};
+export async function enrichBusinessRisk(input: BusinessVerificationRequest): Promise<BusinessVerificationResult> {
+  if (!input || typeof input.customerId !== 'string' || !input.customerId.trim()
+    || typeof input.taxId !== 'string' || !/^\d{8}$/.test(input.taxId) || input.confirmed !== true
+    || (input.context !== undefined && (!input.context || typeof input.context !== 'object'
+      || Array.isArray(input.context)
+      || (input.context.messageId !== undefined && typeof input.context.messageId !== 'string')
+      || (input.context.caseId !== undefined && typeof input.context.caseId !== 'string')))) {
+    throw new BusinessVerificationInputError('An existing customerId, eight-digit taxId and explicit confirmation are required');
   }
-
-  const profile = await upsertBusinessProfile({...registryRecord, customerId, rawPayload: registryRecord});
-  const riskScore = await createBusinessRiskScore(calculateBusinessRisk(profile));
-  return {profile, riskScore, provider: providerName};
+  return withDatabaseTransaction(async () => {
+    // Serialize checks for one owner, including the provider call, so an older response cannot win a race.
+    const customer = await pool.query('SELECT id, name FROM customers WHERE id=$1 FOR UPDATE', [input.customerId]);
+    if (!customer.rows[0]) throw new BusinessVerificationInputError('Customer not found');
+    const context = input.context ?? {};
+    if (context.caseId !== undefined) {
+      const owner = await pool.query('SELECT customer_id FROM cases WHERE id=$1 FOR SHARE', [context.caseId]);
+      if (owner.rows[0]?.customer_id !== input.customerId) throw new BusinessVerificationInputError('Case does not belong to the confirmed Customer');
+    }
+    if (context.messageId !== undefined) {
+      const owner = await pool.query(`SELECT m.case_id, c.customer_id FROM messages m
+        LEFT JOIN cases c ON c.id=m.case_id WHERE m.id=$1 FOR SHARE OF m`, [context.messageId]);
+      if (owner.rows[0]?.customer_id !== input.customerId
+        || (context.caseId !== undefined && owner.rows[0]?.case_id !== context.caseId)) {
+        throw new BusinessVerificationInputError('Message must belong to the confirmed original Customer and Case');
+      }
+    }
+    const configuredProvider = process.env.BUSINESS_REGISTRY_PROVIDER;
+    const requestedProvider = configuredProvider === 'mock' ? 'mock' : 'gcis';
+    const startedAt = new Date().toISOString();
+    let outcome: BusinessVerificationAttempt['outcome'] = 'not_queried';
+    let errorCode: string | null = null;
+    let requestOccurred = false;
+    let record: Awaited<ReturnType<typeof findGcisBusinessProfile>> | ReturnType<typeof findMockBusinessProfile> = null;
+    if (configuredProvider === 'mock') {
+      record = findMockBusinessProfile({name: customer.rows[0].name, taxId: input.taxId});
+      outcome = 'mock';
+      if (!record) errorCode = 'mock_not_found';
+    } else if (configuredProvider === 'gcis') {
+      try {
+        requestOccurred = true;
+        record = await findGcisBusinessProfile({taxId: input.taxId});
+        outcome = record ? 'success' : 'not_found';
+      } catch (error) {
+        outcome = error instanceof GcisConfigurationError ? 'not_queried' : 'error';
+        if (error instanceof GcisConfigurationError) requestOccurred = false;
+        const name = error instanceof Error ? error.name : '';
+        const message = error instanceof Error ? error.message : '';
+        errorCode = error instanceof GcisConfigurationError ? 'invalid_endpoint'
+          : name === 'TimeoutError' || name === 'AbortError' ? 'timeout'
+          : /^http_\d{3}$/.test(message) ? message
+          : message === 'invalid_response' || error instanceof SyntaxError ? 'invalid_response' : 'network_error';
+      }
+    } else {
+      errorCode = 'provider_not_configured';
+    }
+    let profile = await findLatestBusinessProfileByCustomerId(input.customerId);
+    const retained = Boolean(profile && (!record || (profile.source === 'gcis' && record.source === 'mock')));
+    let riskScore: BusinessRiskScore | null = null;
+    if (record && !retained) {
+      profile = await upsertBusinessProfile({...record, customerId: input.customerId, rawPayload: 'rawPayload' in record ? record.rawPayload : record});
+      riskScore = await createBusinessRiskScore(calculateBusinessRisk(profile));
+    }
+    const attempt: BusinessVerificationAttempt = {
+      id: `business-attempt-${randomUUID()}`, customerId: input.customerId, taxId: input.taxId,
+      requestedProvider, outcome, errorCode, requestOccurred, startedAt, completedAt: new Date().toISOString(),
+      profile, retained,
+    };
+    await saveBusinessVerificationAttempt(attempt, context, riskScore);
+    return {profile, riskScore, attempt};
+  });
 }
 
-export {getBusinessRiskSummary};
+export {getBusinessRiskSummary, getBusinessVerification};

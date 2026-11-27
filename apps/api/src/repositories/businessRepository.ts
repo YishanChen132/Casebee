@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {BusinessProfile, BusinessRiskFactor, BusinessRiskScore, BusinessRiskSummary} from '@casebee/shared';
+import type {BusinessProfile, BusinessRiskFactor, BusinessRiskScore, BusinessRiskSummary, BusinessVerificationAttempt, BusinessVerificationResult} from '@casebee/shared';
 import {pool} from '../db/pool.js';
 
 function parseFactors(value: unknown): BusinessRiskFactor[] {
@@ -41,7 +41,8 @@ function mapBusinessRiskScore(row: Record<string, unknown>): BusinessRiskScore {
 }
 
 export async function upsertBusinessProfile(input: Omit<BusinessProfile, 'id' | 'fetchedAt'> & {rawPayload?: unknown}) {
-  const existing = await pool.query('SELECT * FROM business_profiles WHERE customer_id = $1 LIMIT 1', [input.customerId]);
+  const existing = await pool.query("SELECT * FROM business_profiles WHERE customer_id = $1 ORDER BY (source = 'gcis') DESC, fetched_at DESC, id DESC LIMIT 1", [input.customerId]);
+  if (existing.rows[0]?.source === 'gcis' && input.source === 'mock') return mapBusinessProfile(existing.rows[0]);
   const id = existing.rows[0]?.id ?? `business-profile-${randomUUID()}`;
   const result = await pool.query(
     `INSERT INTO business_profiles (id, customer_id, business_accounting_no, business_name, business_type, status_code, status_desc, capital_amount, paid_in_capital_amount, responsible_name, registered_address, register_organization, setup_date, last_change_date, source, raw_payload, fetched_at)
@@ -97,7 +98,7 @@ export async function createBusinessRiskScore(input: Omit<BusinessRiskScore, 'id
 }
 
 export async function findLatestBusinessProfileByCustomerId(customerId: string): Promise<BusinessProfile | null> {
-  const result = await pool.query('SELECT * FROM business_profiles WHERE customer_id = $1 ORDER BY fetched_at DESC LIMIT 1', [customerId]);
+  const result = await pool.query("SELECT * FROM business_profiles WHERE customer_id = $1 ORDER BY (source = 'gcis') DESC, fetched_at DESC, id DESC LIMIT 1", [customerId]);
   return result.rows[0] ? mapBusinessProfile(result.rows[0]) : null;
 }
 
@@ -122,4 +123,32 @@ export async function getBusinessRiskSummary(): Promise<BusinessRiskSummary> {
     unverified: scores.filter((item) => item.riskLevel === 'unverified').length,
     averageScore,
   };
+}
+
+export async function saveBusinessVerificationAttempt(
+  attempt: BusinessVerificationAttempt,
+  context: {messageId?: string; caseId?: string},
+  riskScore: BusinessRiskScore | null,
+) {
+  await pool.query(`INSERT INTO business_verification_attempts
+    (id, customer_id, tax_id, requested_provider, context, outcome, error_code, request_occurred,
+     started_at, completed_at, profile_snapshot, risk_score_snapshot, retained)
+    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)`,
+  [attempt.id, attempt.customerId, attempt.taxId, attempt.requestedProvider, JSON.stringify(context),
+    attempt.outcome, attempt.errorCode, attempt.requestOccurred, attempt.startedAt, attempt.completedAt,
+    JSON.stringify(attempt.profile), JSON.stringify(riskScore), attempt.retained]);
+}
+
+export async function getBusinessVerification(customerId: string): Promise<BusinessVerificationResult> {
+  const result = await pool.query(`SELECT * FROM business_verification_attempts
+    WHERE customer_id=$1 ORDER BY completed_at DESC, id DESC LIMIT 1`, [customerId]);
+  const row = result.rows[0];
+  if (!row) return {profile: await findLatestBusinessProfileByCustomerId(customerId), riskScore: null, attempt: null};
+  const attempt: BusinessVerificationAttempt = {
+    id: row.id, customerId: row.customer_id, taxId: row.tax_id, requestedProvider: row.requested_provider,
+    outcome: row.outcome, errorCode: row.error_code, requestOccurred: row.request_occurred,
+    startedAt: new Date(row.started_at).toISOString(), completedAt: new Date(row.completed_at).toISOString(),
+    profile: row.profile_snapshot, retained: row.retained,
+  };
+  return {profile: attempt.profile, riskScore: row.risk_score_snapshot, attempt};
 }

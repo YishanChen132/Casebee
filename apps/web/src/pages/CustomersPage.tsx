@@ -1,21 +1,16 @@
 import {useEffect, useState} from 'react';
 import type {CustomerDetail, CustomerSummary} from '@casebee/shared';
-import {enrichBusinessRisk, getCustomerDetail, getCustomers} from '../services/api';
+import {getCustomerDetail, getCustomers} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
+import {BusinessVerificationPanel} from '../components/BusinessVerificationPanel';
 
 function formatDate(value: string | null) {
   return value ? new Date(value).toLocaleString('zh-TW') : '尚無案件';
 }
 
 function customerDecision(detail: CustomerDetail) {
-  if (detail.businessRiskScore?.riskLevel === 'high') {
-    return '高風險客戶，報價或簽約前需要人工確認商工狀態與付款條件。';
-  }
-  if (!detail.businessRiskScore || detail.businessRiskScore.riskLevel === 'unverified') {
-    return '尚未驗證客戶，報價前建議索取統編、合約抬頭或付款資訊。';
-  }
   if (detail.customer.activeCaseCount > 0) {
     return '目前有進行中案件，優先回到 Kanban 追蹤交期與狀態。';
   }
@@ -32,7 +27,6 @@ export function CustomersPage({onNavigate, targetCustomerId}: CustomersPageProps
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [customerDetail, setCustomerDetail] = useState<CustomerDetail | null>(null);
   const [error, setError] = useState('');
-  const [businessRiskStatus, setBusinessRiskStatus] = useState('');
 
   useEffect(() => {
     getCustomers()
@@ -52,37 +46,20 @@ export function CustomersPage({onNavigate, targetCustomerId}: CustomersPageProps
       return;
     }
 
-    getCustomerDetail(selectedCustomerId)
-      .then(setCustomerDetail)
-      .catch(() => setCustomerDetail(null));
-  }, [selectedCustomerId]);
-
-  useEffect(() => {
-    if (!customerDetail || customerDetail.businessRiskScore) {
-      setBusinessRiskStatus('');
-      return;
-    }
-
     let isCurrent = true;
-    const taxId = customerDetail.messages.map((message) => message.text.match(/\b\d{8}\b/)?.[0]).find(Boolean);
-    setBusinessRiskStatus('商工風險自動查詢中...');
-    enrichBusinessRisk({customerName: customerDetail.customer.name, customerId: customerDetail.customer.id, taxId})
-      .then((result) => {
-        if (isCurrent) {
-          setCustomerDetail((current) => (current ? {...current, businessProfile: result.profile, businessRiskScore: result.riskScore} : current));
-          setBusinessRiskStatus(`已自動查詢商工風險，來源：${result.provider}`);
-        }
+    setCustomerDetail(null);
+    getCustomerDetail(selectedCustomerId)
+      .then((detail) => {
+        if (isCurrent) setCustomerDetail(detail);
       })
-      .catch((caughtError: unknown) => {
-        if (isCurrent) {
-          setBusinessRiskStatus(caughtError instanceof Error ? caughtError.message : '商工風險查詢失敗');
-        }
+      .catch(() => {
+        if (isCurrent) setCustomerDetail(null);
       });
 
     return () => {
       isCurrent = false;
     };
-  }, [customerDetail]);
+  }, [selectedCustomerId]);
 
   return (
     <div className="page-stack">
@@ -136,7 +113,7 @@ export function CustomersPage({onNavigate, targetCustomerId}: CustomersPageProps
               <button className="case-modal__close" type="button" onClick={() => setSelectedCustomerId(null)} aria-label="關閉客戶詳情">×</button>
             </div>
 
-            {customerDetail ? (
+            {customerDetail && customerDetail.customer.id === selectedCustomerId ? (
               <div className="case-modal__body">
                 <CrossPlatformLinkPanel key={selectedCustomerId} customerId={selectedCustomerId} />
                 <section className="detail-section detail-section--hero">
@@ -159,17 +136,11 @@ export function CustomersPage({onNavigate, targetCustomerId}: CustomersPageProps
                   <p>{customerDecision(customerDetail)}</p>
                 </section>
 
-                <section className="detail-section">
-                  <h3>商工風險</h3>
-                  {customerDetail.businessRiskScore ? (
-                    <div className={`business-risk-score business-risk-score--${customerDetail.businessRiskScore.riskLevel}`}>
-                      <strong>{customerDetail.businessRiskScore.score}</strong>
-                      <span>{customerDetail.businessRiskScore.riskLevel}</span>
-                      <p>{customerDetail.businessProfile ? `${customerDetail.businessProfile.businessName}｜${customerDetail.businessProfile.statusDesc ?? '狀態不明'}` : '尚未取得商工資料'}</p>
-                    </div>
-                  ) : <p>{businessRiskStatus || '商工風險自動查詢中...'}</p>}
-                  {customerDetail.businessRiskScore && businessRiskStatus ? <p>{businessRiskStatus}</p> : null}
-                </section>
+                <BusinessVerificationPanel
+                  customerId={customerDetail.customer.id}
+                  customerName={customerDetail.customer.name}
+                  texts={customerDetail.messages.map((message) => message.text)}
+                />
 
                 <section className="detail-section">
                   <h3>案件紀錄</h3>

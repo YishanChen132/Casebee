@@ -1,10 +1,11 @@
 import {useEffect, useRef, useState} from 'react';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CaseDetail, CaseRecord, CaseStatus, Deliverable} from '@casebee/shared';
-import {enrichBusinessRisk, getCaseDetail, getCases, markCaseNonCase, resolveAlert, updateCase, updateCaseStatus} from '../services/api';
+import {getCaseDetail, getCases, markCaseNonCase, resolveAlert, updateCase, updateCaseStatus} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
+import {BusinessVerificationPanel} from '../components/BusinessVerificationPanel';
 
 const caseStatuses: CaseStatus[] = ['潛在詢問', '需求確認中', '已報價', '等待回覆', '已確認合作', '進行中', '等待素材', '待修改', '待交付', '已完成', '已流失'];
 
@@ -68,9 +69,7 @@ function buildCaseNextSteps(caseDetail: CaseDetail) {
   if (caseDetail.case.missingFields.length > 0) {
     steps.push(`補齊 ${caseDetail.case.missingFields.map(formatMissingField).join('、')}`);
   }
-  if (!caseDetail.businessRiskScore || caseDetail.businessRiskScore.riskLevel === 'unverified') {
-    steps.push('報價前確認客戶商工/統編資料');
-  }
+  steps.push('報價前人工確認客戶歸屬、商工/統編與付款條件');
   if (caseDetail.alerts.some((alert) => !alert.resolvedAt)) {
     steps.push('處理未完成規則提醒');
   }
@@ -107,12 +106,10 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
   const [editDeliverables, setEditDeliverables] = useState('');
   const [editSummary, setEditSummary] = useState('');
   const [saveMessage, setSaveMessage] = useState('');
-  const [businessRiskMessage, setBusinessRiskMessage] = useState('');
   const [alertMessage, setAlertMessage] = useState('');
   const [caseActionMessage, setCaseActionMessage] = useState('');
   const [resolvingAlertId, setResolvingAlertId] = useState<string | null>(null);
   const [isSavingCase, setIsSavingCase] = useState(false);
-  const [isEnrichingBusinessRisk, setIsEnrichingBusinessRisk] = useState(false);
 
   const selectedCase = cases.find((item) => item.id === selectedCaseId) ?? null;
 
@@ -153,45 +150,10 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
     setEditDeliverables(caseDetail.case.deliverables ? JSON.stringify(caseDetail.case.deliverables, null, 2) : '');
     setEditSummary(displayText(caseDetail.case.summary, '', {preserveLines: true}));
     setSaveMessage('');
-    setBusinessRiskMessage('');
     setAlertMessage('');
     setCaseActionMessage('');
     setResolvingAlertId(null);
     setIsSavingCase(false);
-    setIsEnrichingBusinessRisk(false);
-  }, [caseDetail]);
-
-  useEffect(() => {
-    if (!caseDetail || caseDetail.businessRiskScore) {
-      return;
-    }
-
-    let isCurrent = true;
-    setIsEnrichingBusinessRisk(true);
-    setBusinessRiskMessage('商工風險自動查詢中...');
-
-    const taxId = caseDetail.messages.map((message) => message.text.match(/\b\d{8}\b/)?.[0]).find(Boolean);
-    enrichBusinessRisk({customerName: caseDetail.case.customerName, customerId: caseDetail.case.customerId, taxId})
-      .then((result) => {
-        if (isCurrent) {
-          setCaseDetail((current) => (current ? {...current, businessProfile: result.profile, businessRiskScore: result.riskScore} : current));
-          setBusinessRiskMessage(`已自動更新商工風險，來源：${result.provider}`);
-        }
-      })
-      .catch((error) => {
-        if (isCurrent) {
-          setBusinessRiskMessage(error instanceof Error ? error.message : '商工風險查詢失敗。');
-        }
-      })
-      .finally(() => {
-        if (isCurrent) {
-          setIsEnrichingBusinessRisk(false);
-        }
-      });
-
-    return () => {
-      isCurrent = false;
-    };
   }, [caseDetail]);
 
   const handleDrop = async (status: CaseStatus) => {
@@ -280,26 +242,6 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
       setSaveMessage(error instanceof Error ? error.message : '儲存失敗。');
     } finally {
       setIsSavingCase(false);
-    }
-  };
-
-  const handleEnrichBusinessRisk = async () => {
-    if (!caseDetail) {
-      return;
-    }
-
-    setIsEnrichingBusinessRisk(true);
-    setBusinessRiskMessage('查詢商工風險中...');
-
-    try {
-      const taxId = caseDetail.messages.map((message) => message.text.match(/\b\d{8}\b/)?.[0]).find(Boolean);
-      const result = await enrichBusinessRisk({customerName: caseDetail.case.customerName, customerId: caseDetail.case.customerId, taxId});
-      setCaseDetail((current) => (current ? {...current, businessProfile: result.profile, businessRiskScore: result.riskScore} : current));
-      setBusinessRiskMessage(`已更新商工風險，來源：${result.provider}`);
-    } catch (error) {
-      setBusinessRiskMessage(error instanceof Error ? error.message : '商工風險查詢失敗。');
-    } finally {
-      setIsEnrichingBusinessRisk(false);
     }
   };
 
@@ -398,7 +340,7 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
               <button className="case-modal__close" type="button" onClick={() => setSelectedCaseId(null)} aria-label="關閉案件詳情">×</button>
             </div>
 
-            {caseDetail ? (
+            {caseDetail && caseDetail.case.id === selectedCaseId ? (
               <div className="case-modal__body">
                 <CrossPlatformLinkPanel key={selectedCaseId} caseId={selectedCaseId} onChanged={async () => {
                   const requestedId = selectedCaseId;
@@ -473,21 +415,12 @@ export function KanbanPage({onNavigate, targetCaseId}: KanbanPageProps) {
                   ) : <p>目前沒有缺少欄位。</p>}
                 </section>
 
-                <section className="detail-section">
-                  <h3>商工風險</h3>
-                  {caseDetail.businessRiskScore ? (
-                    <div className={`business-risk-score business-risk-score--${caseDetail.businessRiskScore.riskLevel}`}>
-                      <strong>{caseDetail.businessRiskScore.score}</strong>
-                      <span>{formatRiskLevel(caseDetail.businessRiskScore.riskLevel)}</span>
-                      <p>{caseDetail.businessProfile ? `${caseDetail.businessProfile.businessName}｜${caseDetail.businessProfile.statusDesc ?? '狀態不明'}｜資本額 ${caseDetail.businessProfile.capitalAmount?.toLocaleString('zh-TW') ?? '未揭露'}` : '尚未取得商工登記資料。'}</p>
-                      {[...caseDetail.businessRiskScore.positiveFactors, ...caseDetail.businessRiskScore.negativeFactors].map((factor) => (
-                        <small key={`${factor.type}-${factor.label}`}>{factor.label} ({factor.scoreDelta > 0 ? '+' : ''}{factor.scoreDelta})</small>
-                      ))}
-                    </div>
-                  ) : <p>尚未查詢商工風險。可直接針對此客戶執行商工風險查詢。</p>}
-                  {isEnrichingBusinessRisk && !caseDetail.businessRiskScore ? <p>商工風險自動查詢中...</p> : null}
-                  {businessRiskMessage ? <p>{businessRiskMessage}</p> : null}
-                </section>
+                <BusinessVerificationPanel
+                  customerId={caseDetail.case.customerId}
+                  customerName={caseDetail.case.customerName}
+                  texts={caseDetail.messages.filter((message) => message.caseId === caseDetail.case.id).map((message) => message.text)}
+                  context={{caseId: caseDetail.case.id}}
+                />
 
                 <section className="detail-section">
                   <h3>訊息紀錄</h3>

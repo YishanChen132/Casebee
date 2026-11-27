@@ -78,7 +78,9 @@ export async function findCustomerDetailById(customerId: string): Promise<Custom
 
 export async function findOrCreateCustomer(input: {name: string; platform: Platform; contactHandle: string}): Promise<Customer> {
   const name = isMeaningfulDisplayText(input.name) ? sanitizeDisplayText(input.name) : sanitizeDisplayText(input.contactHandle) || '未命名客戶';
-  const existing = await pool.query("SELECT * FROM customers WHERE name = $1 AND platform = $2 AND to_jsonb(customers)->>'connection_id' IS NULL LIMIT 1", [name, input.platform]);
+  // Unscoped sources such as Gmail still have a stable sender address. Do not
+  // merge different senders merely because their display names match.
+  const existing = await pool.query("SELECT * FROM customers WHERE name = $1 AND platform = $2 AND contact_handle = $3 AND to_jsonb(customers)->>'connection_id' IS NULL LIMIT 1", [name, input.platform, input.contactHandle]);
 
   if (existing.rows[0]) {
     const updated = await pool.query('UPDATE customers SET last_contact_at = now(), updated_at = now() WHERE id = $1 RETURNING *', [existing.rows[0].id]);
