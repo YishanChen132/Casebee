@@ -1,11 +1,14 @@
 import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
 import type {CrossPlatformLinkContext} from '@casebee/shared';
+import {demoLinkingRequest, demoPatch, demoPost, demoRequest} from './demoApi';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
+export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 
 // Linking credentials are scoped to these requests, never to the existing API client.
 async function linkingRequest<T>(token: string, path: string, body?: unknown): Promise<T> {
-  if (!token.trim()) throw new Error('An operator token is required.');
+  if (!isDemoMode && !token.trim()) throw new Error('An operator token is required.');
+  if (isDemoMode) return demoLinkingRequest<T>(path, body);
   const response = await fetch(`${apiBaseUrl}/api/linking${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {Authorization: `Bearer ${token}`, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
@@ -46,6 +49,7 @@ interface ApiResponse<T> {
 }
 
 async function request<T>(path: string): Promise<T> {
+  if (isDemoMode) return demoRequest<T>(path);
   const response = await fetch(`${apiBaseUrl}${path}`);
 
   if (!response.ok) {
@@ -57,6 +61,7 @@ async function request<T>(path: string): Promise<T> {
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
+  if (isDemoMode) return demoPost<T>(path, body);
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -72,6 +77,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 async function patch<T>(path: string, body: unknown): Promise<T> {
+  if (isDemoMode) return demoPatch<T>(path, body);
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'PATCH',
     headers: {'Content-Type': 'application/json'},

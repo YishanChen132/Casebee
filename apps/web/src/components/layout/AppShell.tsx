@@ -1,5 +1,6 @@
 import type {ReactNode} from 'react';
 import casebeeLogo from '../../assets/casebee.png';
+import {isDemoMode} from '../../services/api';
 
 export type PageId = 'dashboard' | 'kanban' | 'customers' | 'messages' | 'settings';
 
@@ -57,6 +58,7 @@ export function AppShell({activePage, children, onNavigate}: AppShellProps) {
         </aside>
 
         <main className="app-shell__main">
+          {isDemoMode ? <div className="demo-banner" role="status">公開互動式 Demo｜合成資料，只保留目前分頁狀態；不連線正式 API、資料庫或外部服務。</div> : null}
           {children}
         </main>
       </div>

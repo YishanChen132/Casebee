@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import type {LineIntegrationStatus, Platform, RagExample, RuleScheduleStatus} from '@casebee/shared';
-import {createRagExample, deactivateRagExample, getGmailAuthUrl, getGmailStatus, getLineStatus, getMessageExclusionRules, getRagExamples, getRuleStatus, pollGmail, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
+import {createRagExample, deactivateRagExample, getGmailAuthUrl, getGmailStatus, getLineStatus, getMessageExclusionRules, getRagExamples, getRuleStatus, isDemoMode, pollGmail, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
 import {displayText} from '../utils/displayText';
 
 const platformOptions: Platform[] = ['Gmail', 'LINE', 'Instagram', 'Manual'];
@@ -207,7 +207,7 @@ export function SettingsPage() {
       <header className="page-header">
         <div>
           <h1>設定</h1>
-          <p>平台授權、AI Key、提醒規則與部署環境設定。</p>
+          <p>{isDemoMode ? '公開 Demo：外部平台、AI Key 與持久化設定均已停用。' : '平台授權、AI Key、提醒規則與部署環境設定。'}</p>
         </div>
       </header>
 
@@ -234,9 +234,11 @@ export function SettingsPage() {
               <small>授權頁由 Casebee API 產生：{gmailRedirectUri || '尚未讀取'}</small>
             </div>
             <div className="integration-actions">
-              <button type="button" onClick={handleGmailAuth} disabled={!gmailConfigured}>{gmailConnected ? '重新授權 Gmail' : '連接 Gmail'}</button>
-              <button type="button" className="integration-actions__secondary" onClick={() => void refreshGmailStatus()}>重新整理狀態</button>
-              <button type="button" className="integration-actions__secondary" onClick={handleGmailPoll} disabled={!gmailConnected}>同步 Gmail</button>
+              {!isDemoMode ? <>
+                <button type="button" onClick={handleGmailAuth} disabled={!gmailConfigured}>{gmailConnected ? '重新授權 Gmail' : '連接 Gmail'}</button>
+                <button type="button" className="integration-actions__secondary" onClick={() => void refreshGmailStatus()}>重新整理狀態</button>
+                <button type="button" className="integration-actions__secondary" onClick={handleGmailPoll} disabled={!gmailConnected}>同步 Gmail</button>
+              </> : <span className="status-pill">公開 Demo 已停用 Gmail</span>}
             </div>
           </div>
           <div className="integration-row">
@@ -253,7 +255,7 @@ export function SettingsPage() {
               <small>僅透過環境變數 LINE_CHANNEL_ID / LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN 設定；此頁不編輯密鑰。</small>
             </div>
             <div className="integration-actions">
-              <button type="button" className="integration-actions__secondary" onClick={() => void refreshLineStatus()}>重新整理狀態</button>
+              {!isDemoMode ? <button type="button" className="integration-actions__secondary" onClick={() => void refreshLineStatus()}>重新整理狀態</button> : <span className="status-pill">公開 Demo 已停用 LINE</span>}
             </div>
           </div>
         </article>
@@ -271,7 +273,7 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="integration-actions integration-actions--left">
-            <button type="button" onClick={handleRunRules}>執行規則檢查</button>
+            {!isDemoMode ? <button type="button" onClick={handleRunRules}>執行規則檢查</button> : <span className="status-pill">使用預先生成提醒</span>}
           </div>
         </article>
         <article className="page-card knowledge-card">
@@ -285,7 +287,7 @@ export function SettingsPage() {
                 <span>{rule.platform}・{rule.matchType}・{rule.isActive ? '啟用' : '停用'}</span>
                 <small>原因：{displayText(rule.reason, '未記錄原因')}</small>
                 <small>來源訊息：{rule.sourceMessageId ?? '未記錄'}・更新 {new Date(rule.updatedAt).toLocaleString('zh-TW')}</small>
-                <button type="button" onClick={() => void handleToggleExclusionRule(rule.id, !rule.isActive)}>{rule.isActive ? '停用規則' : '重新啟用'}</button>
+                {!isDemoMode ? <button type="button" onClick={() => void handleToggleExclusionRule(rule.id, !rule.isActive)}>{rule.isActive ? '停用規則' : '重新啟用'}</button> : null}
               </article>
             )) : <p>目前沒有寄件者排除規則。</p>}
           </div>
@@ -294,7 +296,7 @@ export function SettingsPage() {
           <h2>相似案例知識庫</h2>
           <p>RAG 使用啟用中的歷史案例做相似度比對，可新增或停用案例來調整建議來源。</p>
           <p>{ragStatus}</p>
-          <div className="rag-form">
+          {!isDemoMode ? <div className="rag-form">
             <input value={ragForm.title} onChange={(event) => setRagForm((current) => ({...current, title: event.target.value}))} placeholder="案例標題" />
             <select value={ragForm.platform} onChange={(event) => setRagForm((current) => ({...current, platform: event.target.value as Platform}))}>
               {platformOptions.map((platform) => <option key={platform} value={platform}>{platform}</option>)}
@@ -311,7 +313,7 @@ export function SettingsPage() {
             <textarea value={ragForm.replyExample} onChange={(event) => setRagForm((current) => ({...current, replyExample: event.target.value}))} placeholder="建議回覆範例" />
             <textarea value={ragForm.successPattern} onChange={(event) => setRagForm((current) => ({...current, successPattern: event.target.value}))} placeholder="成功處理模式，例如 先確認授權範圍與審稿流程" />
             <button type="button" onClick={handleCreateRagExample} disabled={savingRag || !ragForm.title.trim() || !ragForm.projectItem.trim() || !ragForm.outcome.trim() || !ragForm.summary.trim() || !ragForm.replyExample.trim()}>{savingRag ? '新增中...' : '新增歷史案例'}</button>
-          </div>
+          </div> : <p className="status-pill">公開 Demo 僅展示合成 RAG 案例，不修改知識庫。</p>}
           <div className="knowledge-list">
             <div>
               <strong>歷史案例資料</strong>
@@ -334,7 +336,7 @@ export function SettingsPage() {
                 {item.projectAliases.length > 0 ? <small>別名：{item.projectAliases.join('、')}</small> : null}
                 {item.typicalMissingFields.length > 0 ? <small>常見缺漏：{item.typicalMissingFields.join('、')}</small> : null}
                 <p>{displayText(item.summary, '尚無摘要')}</p>
-                {item.isActive ? <button type="button" onClick={() => void handleDeactivateRagExample(item.id)}>停用</button> : null}
+                {item.isActive && !isDemoMode ? <button type="button" onClick={() => void handleDeactivateRagExample(item.id)}>停用</button> : null}
               </article>
             ))}
           </div>

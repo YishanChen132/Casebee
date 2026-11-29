@@ -20,7 +20,8 @@
     "db:seed": "npm run db:seed --workspace @casebee/api",
     "smoke": "npm run smoke --workspace @casebee/api",
     "accuracy": "npm run accuracy --workspace @casebee/api",
-    "test:browser:links": "node --import ./tests/browser/linking-guard.mjs tests/browser/linking-acceptance.mjs"
+    "test:browser:links": "node --import ./tests/browser/linking-guard.mjs tests/browser/linking-acceptance.mjs",
+    "test:browser:demo": "node tests/browser/demo-acceptance.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1"

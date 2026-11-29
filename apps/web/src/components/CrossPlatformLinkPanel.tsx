@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CrossPlatformLinkContext, MessageEvent} from '@casebee/shared';
-import {linkingApi} from '../services/api';
+import {isDemoMode, linkingApi} from '../services/api';
 
 interface CrossPlatformLinkPanelProps {
   customerId?: string;
@@ -30,6 +30,15 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
     setNotice('');
     setEdit(null);
     setBusy(false);
+    if (isDemoMode) {
+      let active = true;
+      void linkingApi.context('demo').then((next) => {
+        if (active) setContext(next);
+      }).catch(() => {
+        if (active) setNotice('Demo 連結資料載入失敗。');
+      });
+      return () => {active = false; generation.current += 1;};
+    }
     return () => { generation.current += 1; };
   }, [customerId, caseId, messageId]);
 
@@ -58,14 +67,14 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
   );
 
   const run = async (operation?: () => Promise<unknown>, refreshParent = false) => {
-    if (busy || !token.trim()) return;
+    if (busy || (!isDemoMode && !token.trim())) return;
     const current = ++generation.current;
     setBusy(true);
     setNotice('');
     try {
       if (operation) await operation();
       if (generation.current !== current) return;
-      const next = await linkingApi.context(token);
+      const next = await linkingApi.context(isDemoMode ? 'demo' : token);
       if (generation.current !== current) return;
       setContext(next);
       setEdit(null);
@@ -109,22 +118,24 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
   return (
     <section className="detail-section cross-platform-link-panel">
       <h3>跨平台連結與解除</h3>
-      <p>須由伺服器啟用並授權操作人員。請手動載入；權杖僅保留於此面板的記憶體，不會儲存。切換客戶、案件或訊息後須重新載入。</p>
+      <p>{isDemoMode ? '公開 Demo 使用合成連結資料；所有建立、解除與審核操作只保留在目前分頁，重新整理即恢復。' : '須由伺服器啟用並授權操作人員。請手動載入；權杖僅保留於此面板的記憶體，不會儲存。切換客戶、案件或訊息後須重新載入。'}</p>
       <p>別名與附加連結保留原始客戶卡片、case_id 與原始統計，目標客戶可檢視關聯訊息。解除連結不會還原人工已採用的欄位。</p>
-      <label>操作人員權杖
-        <input type="password" autoComplete="off" spellCheck={false} value={token} onChange={(event) => {
-          generation.current += 1;
-          setToken(event.target.value);
-          setContext(null);
-          setSourceId('');
-          setCustomerTargetId(customerId ?? '');
-          setCaseTargetId(caseId ?? '');
-          setNotice('');
-          setEdit(null);
-          setBusy(false);
-        }} />
-      </label>
-      <button type="button" disabled={busy || !token.trim()} onClick={() => void run()}>{busy ? '處理中...' : '載入授權資料'}</button>
+      {!isDemoMode ? <>
+        <label>操作人員權杖
+          <input type="password" autoComplete="off" spellCheck={false} value={token} onChange={(event) => {
+            generation.current += 1;
+            setToken(event.target.value);
+            setContext(null);
+            setSourceId('');
+            setCustomerTargetId(customerId ?? '');
+            setCaseTargetId(caseId ?? '');
+            setNotice('');
+            setEdit(null);
+            setBusy(false);
+          }} />
+        </label>
+        <button type="button" disabled={busy || !token.trim()} onClick={() => void run()}>{busy ? '處理中...' : '載入授權資料'}</button>
+      </> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {ctx ? <>
         <p>操作人員：{ctx.operatorId}</p>
