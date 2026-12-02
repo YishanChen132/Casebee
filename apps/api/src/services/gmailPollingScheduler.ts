@@ -1,4 +1,7 @@
 import {getGmailStatus, pollGmailMessages} from './gmailService.js';
+import {listSyncJobs, markSyncJobFinished, markSyncJobStarted} from '../repositories/integrationRepository.js';
+import {runWorkspaceTransaction} from '../db/pool.js';
+import {authRequired} from './authService.js';
 
 let isPolling = false;
 
@@ -18,6 +21,19 @@ async function runScheduledGmailPoll() {
 
   isPolling = true;
   try {
+    if (authRequired()) {
+      const jobs = await listSyncJobs('Gmail');
+      for (const job of jobs) {
+        await markSyncJobStarted(job.connectionId);
+        try {
+          await runWorkspaceTransaction(job.workspaceId, () => pollGmailMessages(job.connectionId));
+          await markSyncJobFinished(job.connectionId);
+        } catch (error) {
+          await markSyncJobFinished(job.connectionId, error instanceof Error ? error.message : 'Gmail sync failed');
+        }
+      }
+      return;
+    }
     const status = await getGmailStatus();
     if (!status.configured || !status.connected) {
       return;

@@ -6,7 +6,9 @@ const {Pool} = pg;
 
 const databasePool = new Pool({
   connectionString: process.env.DATABASE_URL ?? 'postgresql://casebee:casebee@localhost:5432/casebee',
+  ...(process.env.CASEBEE_LOGIN_ONLY === 'true' && {max: 3, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000}),
 });
+databasePool.on('error', () => console.warn('Idle database connection closed unexpectedly'));
 
 const transactionClient = new AsyncLocalStorage<PoolClient>();
 let savepointId = 0;
@@ -96,8 +98,54 @@ export async function withDatabaseTransaction<T>(work: (client: PoolClient) => P
   }
 }
 
+export async function runWorkspaceTransaction<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
+  const client = await databasePool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('casebee.workspace_id', $1, true)", [workspaceId]);
+    const result = await transactionClient.run(client, work);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function checkDatabase() {
   const startedAt = Date.now();
   await pool.query('SELECT 1');
   return {status: 'connected', latencyMs: Date.now() - startedAt};
+}
+
+let workspaceSecurityCheck: Promise<boolean> | null = null;
+export function hasWorkspaceSecurity() {
+  workspaceSecurityCheck ??= pool.query(`
+    SELECT
+      (SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname = current_user) AS workspace_role_safe,
+      (SELECT COUNT(*) = cardinality($1::text[]) FROM pg_class
+       WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1::text[])
+         AND relrowsecurity AND relforcerowsecurity) AS rls_ready
+  `, [[
+    'customers', 'cases', 'messages', 'message_reply_status_history', 'message_exclusion_rules', 'alerts',
+    'ai_extractions', 'ai_review_items', 'ai_review_history', 'rag_examples', 'business_profiles',
+    'business_risk_scores', 'business_verification_attempts', 'gmail_skipped_messages', 'platform_connections',
+    'line_webhook_events', 'customer_identity_links', 'case_message_links', 'cross_platform_link_history',
+  ]]).then((result) => result.rows[0]?.workspace_role_safe === true && result.rows[0]?.rls_ready === true).catch(() => false);
+  return workspaceSecurityCheck;
+}
+
+let platformSecurityCheck: Promise<boolean> | null = null;
+export function hasPlatformSecurity() {
+  platformSecurityCheck ??= pool.query(`
+    SELECT
+      to_regclass('public.integration_oauth_states') IS NOT NULL AS oauth_states,
+      to_regclass('public.integration_connection_routes') IS NOT NULL AS routes,
+      to_regclass('public.integration_sync_jobs') IS NOT NULL AS jobs,
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='platform_connections' AND column_name='access_token_encrypted') AS encrypted_tokens,
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='gmail_skipped_messages' AND column_name='connection_id') AS skipped_connection
+  `).then((result) => Object.values(result.rows[0] ?? {}).every((value) => value === true)).catch(() => false);
+  return platformSecurityCheck;
 }

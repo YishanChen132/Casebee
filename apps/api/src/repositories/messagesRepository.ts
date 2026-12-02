@@ -41,8 +41,8 @@ export async function findLatestMessageByCaseId(caseId: string): Promise<Message
   return result.rows[0] ? mapMessage(result.rows[0]) : null;
 }
 
-export async function findMessageByGmailMessageId(gmailMessageId: string): Promise<MessageEvent | null> {
-  const result = await pool.query("SELECT * FROM messages WHERE platform = 'Gmail' AND raw_payload->>'gmailMessageId' = $1 LIMIT 1", [gmailMessageId]);
+export async function findMessageByGmailMessageId(gmailMessageId: string, connectionId?: string): Promise<MessageEvent | null> {
+  const result = await pool.query(`SELECT * FROM messages WHERE platform = 'Gmail' AND raw_payload->>'gmailMessageId' = $1 ${connectionId ? 'AND connection_id=$2' : ''} LIMIT 1`, connectionId ? [gmailMessageId, connectionId] : [gmailMessageId]);
   return result.rows[0] ? mapMessage(result.rows[0]) : null;
 }
 

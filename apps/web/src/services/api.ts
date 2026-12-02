@@ -1,46 +1,115 @@
 import type {AiExtraction, AiReviewDetail, AiReviewHistoryItem, AiReviewItem, Alert, CaseDetail, CaseRecord, CaseStatus, CreateRagExampleInput, CustomerDetail, CustomerSummary, Deliverable, GmailSkippedMessage, LineIntegrationStatus, MessageEvent, MessageReplyStatusHistoryItem, Platform, RagExample, ReplyStatus, RuleScheduleStatus, ThreadAwareExtractionResult} from '@casebee/shared';
 import type {CrossPlatformLinkContext} from '@casebee/shared';
-import {demoLinkingRequest, demoPatch, demoPost, demoRequest} from './demoApi';
 
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
+const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.PROD ? '' : 'http://localhost:4000');
 export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
+export const authRequired = import.meta.env.VITE_AUTH_REQUIRED === 'true';
+export const privateDataAccessEnabled = import.meta.env.VITE_DATA_ACCESS_ENABLED === 'true';
+export const authExpiredEvent = 'casebee:auth-expired';
+
+export interface AuthUser {
+  id: string;
+  email: string | null;
+  displayName: string;
+  workspaceId: string;
+  provider: string;
+  expiresAt: string | null;
+}
+
+function csrfToken() {
+  const item = document.cookie.split('; ').find((entry) => entry.startsWith('casebee_csrf='));
+  return item ? decodeURIComponent(item.slice('casebee_csrf='.length)) : '';
+}
+
+export async function getAuthUser() {
+  const response = await fetch(`${apiBaseUrl}/api/auth/me`, authRequestOptions());
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error(`Authentication unavailable (${response.status})`);
+  const payload = await response.json() as {data?: AuthUser};
+  if (!payload.data?.id || !payload.data.workspaceId) throw new Error('Invalid Session response');
+  return payload.data;
+}
+
+export async function initializeCsrf() {
+  const response = await fetch(`${apiBaseUrl}/api/auth/csrf`, authRequestOptions());
+  if (response.status === 401) return false;
+  if (!response.ok) throw new Error(`CSRF initialization failed (${response.status})`);
+  const payload = await response.json() as {data?: {token?: string}};
+  if (!payload.data?.token || csrfToken() !== payload.data.token) throw new Error('CSRF cookie is unavailable');
+  return true;
+}
+
+function authRequestOptions(): RequestInit {
+  return {credentials: 'include', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12_000)};
+}
+
+export async function startGoogleLogin() {
+  const response = await fetch(`${apiBaseUrl}/api/auth/google/start`, {
+    ...authRequestOptions(), headers: {Accept: 'application/json'},
+  });
+  if (!response.ok) throw new Error('Google login unavailable');
+  const payload = await response.json() as {data?: {url?: string}};
+  if (typeof payload.data?.url !== 'string' || !payload.data.url) throw new Error('Invalid Google login response');
+  return payload.data.url;
+}
+
+export async function logout() {
+  const response = await fetch(`${apiBaseUrl}/api/auth/logout`, {
+    ...authRequestOptions(), method: 'POST', headers: {'X-CSRF-Token': csrfToken()},
+  });
+  if (!response.ok) throw new Error(`Logout failed (${response.status})`);
+  const payload = await response.json() as {data?: {ok?: boolean}};
+  if (payload.data?.ok !== true) throw new Error('Invalid logout response');
+}
+
+function requestHeaders(body?: unknown) {
+  const token = csrfToken();
+  return { ...(body === undefined ? {} : {'Content-Type': 'application/json'}), ...(token ? {'X-CSRF-Token': token} : {}) };
+}
+
+function notifyAuthExpired(response: Response) {
+  if (response.status === 401) {
+    window.dispatchEvent(new Event(authExpiredEvent));
+  }
+}
 
 // Linking credentials are scoped to these requests, never to the existing API client.
-async function linkingRequest<T>(token: string, path: string, body?: unknown): Promise<T> {
-  if (!isDemoMode && !token.trim()) throw new Error('An operator token is required.');
-  if (isDemoMode) return demoLinkingRequest<T>(path, body);
+async function linkingRequest<T>(token: string | undefined, path: string, body?: unknown): Promise<T> {
+  if (!isDemoMode && !authRequired && !token?.trim()) throw new Error('An operator token is required.');
+  if (isDemoMode) return (await import('./demoApi')).demoLinkingRequest<T>(path, body);
   const response = await fetch(`${apiBaseUrl}/api/linking${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: {Authorization: `Bearer ${token}`, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
+     headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), ...requestHeaders(body)},
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-    credentials: 'omit',
+    credentials: 'include',
     redirect: 'error',
   });
   const payload: unknown = await response.json().catch(() => null);
+  notifyAuthExpired(response);
   if (!response.ok) {
     const detail = payload && typeof payload === 'object' && 'error' in payload ? payload.error : null;
     const message = detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string'
       ? detail.message : `Linking unavailable (${response.status}). Server configuration and operator authorization are required.`;
-    throw new Error(message.replaceAll(token, '[redacted]'));
+     throw new Error(token ? message.replaceAll(token, '[redacted]') : message);
   }
   if (!payload || typeof payload !== 'object' || !('data' in payload)) throw new Error('Invalid linking response.');
   return payload.data as T;
 }
 
 export const linkingApi = {
-  context: (token: string) => linkingRequest<CrossPlatformLinkContext>(token, '/context'),
-  linkIdentity: (token: string, input: {sourceMessageId: string; targetCustomerId: string; expectedSourceCaseId: string | null; expectedLinkVersion?: number; confirmed: true}) =>
+  context: (token?: string) => linkingRequest<CrossPlatformLinkContext>(token, '/context'),
+  linkIdentity: (token: string | undefined, input: {sourceMessageId: string; targetCustomerId: string; expectedSourceCaseId: string | null; expectedLinkVersion?: number; confirmed: true}) =>
     linkingRequest<unknown>(token, '/identity-links', input),
-  unlinkIdentity: (token: string, id: string, expectedVersion: number) =>
+  unlinkIdentity: (token: string | undefined, id: string, expectedVersion: number) =>
     linkingRequest<unknown>(token, `/identity-links/${encodeURIComponent(id)}/unlink`, {expectedVersion, confirmed: true}),
-  linkCase: (token: string, input: {messageId: string; targetCaseId: string; expectedSourceCaseId: string | null; expectedLinkVersion?: number; confirmed: true}) =>
+  linkCase: (token: string | undefined, input: {messageId: string; targetCaseId: string; expectedSourceCaseId: string | null; expectedLinkVersion?: number; confirmed: true}) =>
     linkingRequest<unknown>(token, '/case-links', input),
-  unlinkCase: (token: string, id: string, expectedVersion: number) =>
+  unlinkCase: (token: string | undefined, id: string, expectedVersion: number) =>
     linkingRequest<unknown>(token, `/case-links/${encodeURIComponent(id)}/unlink`, {expectedVersion, confirmed: true}),
-  propose: (token: string, id: string, expectedVersion: number) =>
+  propose: (token: string | undefined, id: string, expectedVersion: number) =>
     linkingRequest<unknown>(token, `/case-links/${encodeURIComponent(id)}/propose`, {expectedVersion, confirmed: true}),
-  resolve: (token: string, id: string, action: 'apply' | 'keep' | 'edit', expectedLinkVersion: number, value?: unknown) =>
+  resolve: (token: string | undefined, id: string, action: 'apply' | 'keep' | 'edit', expectedLinkVersion: number, value?: unknown) =>
     linkingRequest<{item: AiReviewItem; history: AiReviewHistoryItem}>(token, `/reviews/${encodeURIComponent(id)}/resolve`, {action, expectedLinkVersion, ...(action === 'edit' ? {value} : {})}),
 };
 
@@ -49,9 +118,10 @@ interface ApiResponse<T> {
 }
 
 async function request<T>(path: string): Promise<T> {
-  if (isDemoMode) return demoRequest<T>(path);
-  const response = await fetch(`${apiBaseUrl}${path}`);
+  if (isDemoMode) return (await import('./demoApi')).demoRequest<T>(path);
+  const response = await fetch(`${apiBaseUrl}${path}`, {credentials: 'include', cache: 'no-store'});
 
+  notifyAuthExpired(response);
   if (!response.ok) {
     throw new Error(`API request failed: ${response.status}`);
   }
@@ -61,13 +131,15 @@ async function request<T>(path: string): Promise<T> {
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
-  if (isDemoMode) return demoPost<T>(path, body);
+  if (isDemoMode) return (await import('./demoApi')).demoPost<T>(path, body);
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: requestHeaders(body),
+    credentials: 'include',
     body: JSON.stringify(body),
   });
 
+  notifyAuthExpired(response);
   if (!response.ok) {
     throw new Error(`API request failed: ${response.status}`);
   }
@@ -77,13 +149,15 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 async function patch<T>(path: string, body: unknown): Promise<T> {
-  if (isDemoMode) return demoPatch<T>(path, body);
+  if (isDemoMode) return (await import('./demoApi')).demoPatch<T>(path, body);
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'PATCH',
-    headers: {'Content-Type': 'application/json'},
+    headers: requestHeaders(body),
+    credentials: 'include',
     body: JSON.stringify(body),
   });
 
+  notifyAuthExpired(response);
   if (!response.ok) {
     throw new Error(`API request failed: ${response.status}`);
   }
@@ -204,11 +278,15 @@ export function getGmailAuthUrl() {
 }
 
 export function getGmailStatus() {
-  return request<{configured: boolean; connected: boolean; accountEmail: string | null; lastSyncedAt: string | null; redirectUri: string; autoPollEnabled: boolean; autoPollIntervalSeconds: number}>('/api/integrations/gmail/status');
+  return request<{configured: boolean; connected: boolean; lastError?: string | null; accountEmail: string | null; lastSyncedAt: string | null; redirectUri: string; autoPollEnabled: boolean; autoPollIntervalSeconds: number}>('/api/integrations/gmail/status');
 }
 
 export function getLineStatus() {
   return request<LineIntegrationStatus>('/api/integrations/line/status');
+}
+
+export function connectLine(input: {channelId: string; channelSecret: string; accessToken: string}) {
+  return post<{id: string; channelId: string; botUserId: string}>('/api/integrations/line/connections', input);
 }
 
 export function pollGmail() {

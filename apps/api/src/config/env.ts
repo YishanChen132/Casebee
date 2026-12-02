@@ -7,8 +7,8 @@ const candidates = [
   resolve(process.cwd(), '../../.env'),
 ];
 
-for (const path of candidates) {
-  if (existsSync(path)) {
-    dotenv.config({path, override: false});
+if (process.env.NODE_ENV !== 'production') {
+  for (const path of candidates) {
+    if (existsSync(path)) dotenv.config({path, override: false});
   }
 }

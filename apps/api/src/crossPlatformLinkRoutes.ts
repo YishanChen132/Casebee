@@ -1,7 +1,8 @@
 import {Router} from 'express';
 import {getCrossPlatformLinkContext, linkCustomerIdentity, linkMessageToCase, unlinkCrossPlatformLink} from './repositories/crossPlatformLinksRepository.js';
 import {proposeLinkedMessage, resolveLinkedReview} from './services/crossPlatformLinkingService.js';
-import {authenticateLinkingOperator, LinkingError} from './services/linkingAuthorization.js';
+import {authenticateLinkingOperator, LinkingError, sessionLinkingOperator} from './services/linkingAuthorization.js';
+import {authRequired} from './services/authService.js';
 import {ReviewConflictError} from './repositories/aiReviewRepository.js';
 
 export const crossPlatformLinkRoutes = Router();
@@ -9,7 +10,9 @@ const id = (value: unknown): value is string => typeof value === 'string' && val
 
 crossPlatformLinkRoutes.use(async (request, response) => {
   try {
-    const operator = authenticateLinkingOperator(request.header('authorization'));
+    const operator = authRequired()
+      ? request.auth ? sessionLinkingOperator({id: request.auth.id, workspaceId: request.auth.workspaceId}) : (() => {throw new LinkingError(401, 'Authentication required');})()
+      : authenticateLinkingOperator(request.header('authorization'));
     const parts = request.path.split('/').filter(Boolean);
     if (request.method === 'GET' && request.path === '/context') {response.json({data: await getCrossPlatformLinkContext(operator)}); return;}
     const body = request.body;

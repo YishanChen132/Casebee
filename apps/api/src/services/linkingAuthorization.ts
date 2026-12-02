@@ -1,6 +1,6 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
 
-export interface LinkingOperator {id: string; customerIds: string[]; caseIds: string[]; messageIds: string[]}
+export interface LinkingOperator {id: string; customerIds: string[]; caseIds: string[]; messageIds: string[]; workspaceId?: string}
 export class LinkingError extends Error {
   constructor(public statusCode: number, message: string) {super(message);}
 }
@@ -34,4 +34,8 @@ export function authenticateLinkingOperator(authorization: string | undefined): 
   }
   if (!matched) throw new LinkingError(401, 'Invalid linking authorization');
   return matched;
+}
+
+export function sessionLinkingOperator(input: {id: string; workspaceId: string}): LinkingOperator {
+  return {id: input.id, workspaceId: input.workspaceId, customerIds: [], caseIds: [], messageIds: []};
 }

@@ -2,7 +2,11 @@ import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
 import type {LineIntegrationStatus, MessageEvent} from '@casebee/shared';
 import {pool, withDatabaseTransaction} from '../db/pool.js';
 import {findLatestCaseIdByThreadId, createMessage} from '../repositories/messagesRepository.js';
-import {findLineConnection, findOrCreateLineCustomer, lineThreadId, pendingLineEventIds, persistLineWebhook} from '../repositories/lineRepository.js';
+import {findLineConnection, findOrCreateLineCustomer, lineThreadId, pendingLineEventIds, persistLineWebhook, persistLineWebhookForConnection} from '../repositories/lineRepository.js';
+import {activateIntegrationRoute, findIntegrationRoute, upsertIntegrationRoute} from '../repositories/integrationRepository.js';
+import {getPlatformConnectionById, getPlatformConnection, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
+import {decryptSecret} from './secretCrypto.js';
+import {runWorkspaceTransaction} from '../db/pool.js';
 import {preprocessEmail} from './emailPreprocessor.js';
 import {classifyPreparedMessage} from './messageClassifier.js';
 import {importMessage} from './messageImportService.js';
@@ -68,6 +72,35 @@ export async function acceptLineWebhook(rawBody: Buffer, signature: string | und
     }
   });
   return persistLineWebhook(config.channelId, events);
+}
+
+export async function acceptWorkspaceLineWebhook(rawBody: Buffer, signature: string | undefined) {
+  let envelope: any;
+  try {envelope = JSON.parse(rawBody.toString('utf8'));} catch {throw new LineWebhookError(400, 'INVALID_LINE_JSON');}
+  const destination = typeof envelope?.destination === 'string' ? envelope.destination : '';
+  if (!destination) throw new LineWebhookError(400, 'LINE_DESTINATION_REQUIRED');
+  const route = await findIntegrationRoute('LINE', destination, true);
+  if (!route?.channelSecretEncrypted) throw new LineWebhookError(401, 'UNKNOWN_LINE_DESTINATION');
+  if (!verifyLineSignature(rawBody, signature, decryptSecret(route.channelSecretEncrypted) ?? '')) throw new LineWebhookError(401, 'INVALID_LINE_SIGNATURE');
+  if (!Array.isArray(envelope.events) || envelope.events.length > 100) throw new LineWebhookError(400, 'INVALID_LINE_ENVELOPE');
+  const events = envelope.events.map((event: unknown) => normalizeLineEvent(event));
+  return runWorkspaceTransaction(route.workspaceId, async () => {
+    const receipt = await persistLineWebhookForConnection(route.connectionId, events);
+    await activateIntegrationRoute(route.connectionId);
+    return receipt;
+  });
+}
+
+export async function registerLineConnection(input: {workspaceId: string; channelId: string; channelSecret: string; accessToken: string}) {
+  const response = await fetch('https://api.line.me/v2/bot/info', {headers: {Authorization: `Bearer ${input.accessToken}`}, signal: AbortSignal.timeout(8000)});
+  if (!response.ok) throw new Error('LINE access token could not be verified');
+  const info = await response.json() as {userId?: string};
+  if (!info.userId) throw new Error('LINE bot identity could not be verified');
+  return withDatabaseTransaction(async () => {
+    const connection = await upsertPlatformConnection({platform: 'LINE', providerAccountSubject: input.channelId, accessToken: input.accessToken, channelSecret: input.channelSecret, accountEmail: info.userId});
+    await upsertIntegrationRoute({connectionId: connection.id, provider: 'LINE', externalAccountSubject: input.channelId, workspaceId: input.workspaceId, channelSecret: input.channelSecret, active: false});
+    return {id: connection.id, channelId: input.channelId, botUserId: info.userId};
+  });
 }
 
 export async function getLineDisplayName(userId: string, config: LineConfig, source: {type: string; conversationId: string}) {
@@ -144,7 +177,25 @@ export async function processPendingLineEvents(config = getLineConfig(), limit =
   return results;
 }
 
-export async function getLineStatus(): Promise<LineIntegrationStatus> {
+export async function processPendingLineEventsForConnection(connectionId: string, config?: LineConfig, limit = 20) {
+  const selected = await getPlatformConnectionById(connectionId);
+  if (!selected || selected.platform !== 'LINE' || !selected.providerAccountSubject || !selected.channelSecret) return [];
+  const resolved: LineConfig = {channelId: selected.providerAccountSubject, channelSecret: selected.channelSecret, accessToken: selected.accessToken ?? undefined};
+  const ids = await pendingLineEventIds(connectionId, Math.max(1, Math.min(100, limit)));
+  const results = [];
+  for (const eventId of ids) results.push({eventId, status: await processLineEvent(eventId, resolved)});
+  return results;
+}
+
+export async function getLineStatus(workspaceId?: string): Promise<LineIntegrationStatus> {
+  if (workspaceId) {
+    const connection = await getPlatformConnection('LINE');
+    if (!connection) return {configured: false, channelId: null, connectionId: null, profileLookupConfigured: false, lastProcessedAt: null, pendingCount: 0, failedCount: 0};
+    const status = await pool.query(`SELECT MAX(updated_at) FILTER (WHERE status='processed') AS last_processed,
+      COUNT(*) FILTER (WHERE status='received')::int AS pending,COUNT(*) FILTER (WHERE status='failed')::int AS failed
+      FROM line_webhook_events WHERE connection_id=$1`, [connection.id]);
+    return {configured: true, channelId: connection.providerAccountSubject, connectionId: connection.id, profileLookupConfigured: Boolean(connection.accessToken), lastProcessedAt: status.rows[0].last_processed?.toISOString() ?? null, pendingCount: status.rows[0].pending, failedCount: status.rows[0].failed};
+  }
   const channelId = process.env.LINE_CHANNEL_ID?.trim() || null;
   const configured = Boolean(channelId && process.env.LINE_CHANNEL_SECRET?.trim());
   const base = {configured, channelId, connectionId: null, profileLookupConfigured: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN), lastProcessedAt: null, pendingCount: 0, failedCount: 0};
@@ -158,12 +209,19 @@ export async function getLineStatus(): Promise<LineIntegrationStatus> {
 }
 
 export function startLinePollingScheduler() {
-  if (process.env.LINE_WORKER_ENABLED === 'false' || !process.env.LINE_CHANNEL_ID || !process.env.LINE_CHANNEL_SECRET) return;
+  if (process.env.LINE_WORKER_ENABLED === 'false') return;
   let running = false;
   const run = async () => {
     if (running) return;
     running = true;
-    try {await processPendingLineEvents();} catch {console.warn('LINE worker could not access durable inbox');} finally {running = false;}
+    try {
+      if (process.env.CASEBEE_AUTH_REQUIRED === 'true' || process.env.NODE_ENV === 'production') {
+        const {listSyncJobs} = await import('../repositories/integrationRepository.js');
+        for (const job of await listSyncJobs('LINE')) {
+          await runWorkspaceTransaction(job.workspaceId, () => processPendingLineEventsForConnection(job.connectionId));
+        }
+      } else if (process.env.LINE_CHANNEL_ID && process.env.LINE_CHANNEL_SECRET) await processPendingLineEvents();
+    } catch {console.warn('LINE worker could not access durable inbox');} finally {running = false;}
   };
   const interval = setInterval(() => void run(), 5000);
   interval.unref();

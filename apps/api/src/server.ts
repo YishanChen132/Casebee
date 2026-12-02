@@ -1,9 +1,11 @@
 import cors from 'cors';
 import express from 'express';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
 import './config/env.js';
-import {checkDatabase} from './db/pool.js';
+import {checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity} from './db/pool.js';
 import {resolveAlert} from './repositories/alertsRepository.js';
 import {findAllCases, findCaseById, findCaseDetailById, markCaseAsNonCase, restoreNonCaseCase, updateCaseFields} from './repositories/casesRepository.js';
 import {findCustomerDetailById, findCustomerSummaries} from './repositories/customersRepository.js';
@@ -13,18 +15,55 @@ import {findAllMessageExclusionRules, setMessageExclusionRuleActive} from './rep
 import {createRagExample, deactivateRagExample, findAllRagExamples} from './repositories/ragExamplesRepository.js';
 import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewItem, ReviewConflictError} from './repositories/aiReviewRepository.js';
 import {importDemoMessages} from './services/demoImportService.js';
-import {createGmailAuthUrl, getGmailStatus, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages} from './services/gmailService.js';
+import {getGmailStatus, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages, prepareGmailAuth} from './services/gmailService.js';
 import {startGmailPollingScheduler} from './services/gmailPollingScheduler.js';
 import {importMessage} from './services/messageImportService.js';
 import {reanalyzeMessage} from './services/messageReanalysisService.js';
 import {getRuleScheduleStatus, runReplyOverdueRules} from './services/ruleEngine.js';
-import {acceptLineWebhook, getLineStatus, LineWebhookError, processPendingLineEvents, startLinePollingScheduler} from './services/lineService.js';
+import {acceptLineWebhook, acceptWorkspaceLineWebhook, getLineStatus, LineWebhookError, processPendingLineEvents, registerLineConnection, startLinePollingScheduler} from './services/lineService.js';
 import {crossPlatformLinkRoutes} from './crossPlatformLinkRoutes.js';
-import {authenticateLinkingOperator, LinkingError} from './services/linkingAuthorization.js';
+import {authenticateLinkingOperator, LinkingError, sessionLinkingOperator} from './services/linkingAuthorization.js';
 import {linkedReviewContextId, resolveLinkedReview} from './services/crossPlatformLinkingService.js';
+import {authRequired, beginGoogleLogin, clearAuthCookies, clearOidcCookies, completeGoogleLogin, createCookie, hasValidGoogleAllowlist, loginOnly, oidcConfigured, oidcCookies, parseCookies, privateDataAccessEnabled, publicUser, sessionCookie} from './services/authService.js';
+import {revokeSession} from './repositories/authRepository.js';
+import {issueCsrfCookie, requireCsrf, requireSession, loadSession} from './middleware/auth.js';
+import {bindWorkspaceRequest} from './db/workspaceTransaction.js';
 
 const app = express();
-const port = Number(process.env.API_PORT ?? 4000);
+const port = Number(process.env.API_PORT ?? process.env.PORT ?? 4000);
+const serveWeb = process.env.CASEBEE_SERVE_WEB === 'true';
+const lineEnabled = !loginOnly && (process.env.CASEBEE_LINE_ENABLED === 'true' ||
+  (!serveWeb && process.env.CASEBEE_LINE_ENABLED !== 'false'));
+const webDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
+const webIndex = fileURLToPath(new URL('../../web/dist/index.html', import.meta.url));
+if (loginOnly) {
+  if (!serveWeb || !hasValidGoogleAllowlist()) {
+    throw new Error('Login-only acceptance requires hosted mode and two distinct Google email addresses');
+  }
+  const configuredDatabase = process.env.DATABASE_URL ?? '';
+  const databaseUrl = URL.canParse(configuredDatabase) ? new URL(configuredDatabase) : null;
+  const sslModes = databaseUrl?.searchParams.getAll('sslmode');
+  if (sslModes?.length !== 1 || sslModes[0] !== 'verify-full' || databaseUrl?.searchParams.has('ssl') ||
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    throw new Error('Login-only acceptance requires DATABASE_URL with sslmode=verify-full');
+  }
+}
+if (serveWeb) {
+  if (process.env.NODE_ENV !== 'production' || !authRequired()) {
+    throw new Error('CASEBEE_SERVE_WEB requires authenticated production mode');
+  }
+  if (!process.env.DATABASE_URL || !oidcConfigured()) {
+    throw new Error('DATABASE_URL and Google OIDC settings are required for hosted mode');
+  }
+  const origin = process.env.CASEBEE_WEB_ORIGIN;
+  const url = origin && URL.canParse(origin) ? new URL(origin) : null;
+  if (!url || url.protocol !== 'https:' || url.origin !== origin || process.env.FRONTEND_URL !== origin ||
+    process.env.GOOGLE_OIDC_REDIRECT_URI !== `${origin}/api/auth/google/callback`) {
+    throw new Error('Hosted mode requires one HTTPS origin and its exact Google OIDC callback');
+  }
+  if (!existsSync(webIndex)) throw new Error('The production web build is missing');
+  app.disable('x-powered-by');
+}
 const platforms: Platform[] = ['LINE', 'Gmail', 'Instagram', 'Manual'];
 const replyStatuses: ReplyStatus[] = ['pending_reply', 'replied', 'no_reply_needed'];
 
@@ -44,25 +83,115 @@ function isCreateRagExampleInput(payload: Partial<CreateRagExampleInput>): paylo
     && (payload.successPattern === undefined || payload.successPattern === null || typeof payload.successPattern === 'string');
 }
 
-app.use(cors({origin: process.env.FRONTEND_URL ?? 'http://localhost:5173'}));
+app.use(cors({origin: process.env.FRONTEND_URL ?? 'http://localhost:5173', credentials: true}));
 // LINE signs the exact bytes. This route must precede the general JSON parser.
 app.post('/api/webhooks/line', express.raw({type: 'application/json', limit: '1mb'}), async (request, response) => {
   try {
+    if (!lineEnabled || (authRequired() && (!privateDataAccessEnabled() || !(await hasWorkspaceSecurity()) || !(await hasPlatformSecurity())))) {
+      response.status(503).json({error: {message: 'LINE webhook is not enabled'}});
+      return;
+    }
     if (!Buffer.isBuffer(request.body)) throw new LineWebhookError(400, 'LINE_RAW_BODY_REQUIRED');
-    const receipt = await acceptLineWebhook(request.body, request.header('x-line-signature'));
+    const receipt = authRequired()
+      ? await acceptWorkspaceLineWebhook(request.body, request.header('x-line-signature'))
+      : await acceptLineWebhook(request.body, request.header('x-line-signature'));
     response.json({ok: true, ...receipt});
-    if (process.env.LINE_WORKER_ENABLED !== 'false') void processPendingLineEvents().catch(() => console.warn('LINE inbox processing deferred to retry worker'));
+    if (!authRequired() && process.env.LINE_WORKER_ENABLED !== 'false') void processPendingLineEvents().catch(() => console.warn('LINE inbox processing deferred to retry worker'));
   } catch (error) {
     response.status(error instanceof LineWebhookError ? error.statusCode : 503).json({error: {message: error instanceof LineWebhookError ? error.code : 'LINE_INBOX_UNAVAILABLE'}});
   }
 });
 app.use(express.json());
-app.use('/api/linking', crossPlatformLinkRoutes);
-
-app.get('/api/integrations/line/status', async (_request, response) => {
-  try {response.json({data: await getLineStatus()});}
-  catch {response.status(503).json({error: {message: 'LINE_STATUS_UNAVAILABLE'}});}
+app.use('/api/rules', (_request, response, next) => {
+  if (authRequired()) {
+    response.status(503).json({error: {message: 'Workspace rule execution is not enabled yet'}});
+    return;
+  }
+  next();
 });
+app.use('/api/demo', (_request, response, next) => {
+  if (authRequired()) {
+    response.status(503).json({error: {message: 'Demo import is not available in authenticated mode'}});
+    return;
+  }
+  next();
+});
+
+app.use('/api/auth', (_request, response, next) => {
+  response.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+app.get('/api/auth/me', async (request, response) => {
+  try {
+    const session = await loadSession(request);
+    if (!session) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
+    response.json({data: publicUser(session)});
+  } catch {response.status(503).json({error: {message: 'Authentication unavailable'}});}
+});
+
+app.get('/api/auth/csrf', async (request, response) => {
+  try {
+    const session = await loadSession(request);
+    if (authRequired() && !session) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
+    response.json({data: {token: issueCsrfCookie(response)}});
+  } catch {response.status(503).json({error: {message: 'Authentication unavailable'}});}
+});
+
+function authReturnUrl(result?: 'start' | 'error' | 'cancelled') {
+  const origin = process.env.CASEBEE_WEB_ORIGIN ?? process.env.FRONTEND_URL ?? 'http://localhost:5173';
+  const url = new URL('/', origin);
+  if (result) url.searchParams.set('auth', result);
+  return url.toString();
+}
+
+app.get('/api/auth/google/start', async (request, response) => {
+  const wantsJson = request.accepts(['html', 'json']) === 'json';
+  response.vary('Accept');
+  try {
+    const result = await beginGoogleLogin();
+    response.setHeader('Set-Cookie', oidcCookies(result.state, result.codeVerifier));
+    if (wantsJson) response.json({data: {url: result.url}});
+    else response.redirect(result.url);
+  } catch {
+    if (wantsJson) response.status(503).json({error: {message: 'Google login unavailable'}});
+    else response.redirect(authReturnUrl('start'));
+  }
+});
+
+app.get('/api/auth/google/callback', async (request, response) => {
+  try {
+    const code = typeof request.query.code === 'string' ? request.query.code : '';
+    const state = typeof request.query.state === 'string' ? request.query.state : '';
+    const cookies = parseCookies(request.header('cookie'));
+    if (state && cookies.casebee_oidc_state === state) response.setHeader('Set-Cookie', clearOidcCookies());
+    if (!code || !state || cookies.casebee_oidc_state !== state || !cookies.casebee_oidc_verifier) {
+      response.redirect(authReturnUrl(request.query.error === 'access_denied' ? 'cancelled' : 'error'));
+      return;
+    }
+    const result = await completeGoogleLogin({code, state, codeVerifier: cookies.casebee_oidc_verifier});
+    response.setHeader('Set-Cookie', [sessionCookie(result.rawSessionId), ...clearAuthCookies().slice(1)]);
+    response.redirect(authReturnUrl());
+  } catch {
+    response.redirect(authReturnUrl('error'));
+  }
+});
+
+app.post('/api/auth/logout', requireCsrf, async (request, response) => {
+  try {
+    const raw = parseCookies(request.header('cookie')).casebee_session;
+    if (raw) await revokeSession(raw);
+    response.setHeader('Set-Cookie', clearAuthCookies());
+    response.json({data: {ok: true}});
+  } catch {
+    response.status(503).json({error: {message: 'Logout unavailable'}});
+  }
+});
+
+if (loginOnly) {
+  // Render's periodic health probes must let the Neon compute suspend.
+  app.get('/healthz', (_request, response) => response.status(200).send('ok'));
+}
 
 app.get('/api/health', async (_request, response) => {
   try {
@@ -73,10 +202,56 @@ app.get('/api/health', async (_request, response) => {
       status: 'degraded',
       service: 'casebee-api',
       database: {status: 'disconnected'},
-      error: error instanceof Error ? error.message : 'Database check failed',
+      error: !serveWeb && error instanceof Error ? error.message : 'Database check failed',
       timestamp: new Date().toISOString(),
     });
   }
+});
+
+// P0-1 deliberately gates the legacy global API instead of pretending it is tenant-safe.
+// Existing isolated acceptance runs keep their explicit test-mode compatibility until P0-2.
+app.use('/api', (request, response, next) => authRequired() ? requireSession(request, response, next) : next());
+app.use('/api', async (request, response, next) => {
+  if (authRequired() && !privateDataAccessEnabled()) {
+    response.status(503).json({error: {message: 'Private workspace data access is not enabled yet'}});
+    return;
+  }
+  if (authRequired() && !(await hasWorkspaceSecurity())) {
+    response.status(503).json({error: {message: 'Workspace data security is not ready'}});
+    return;
+  }
+  next();
+});
+app.use('/api', (request, response, next) => {
+  if (authRequired() && request.auth) bindWorkspaceRequest(request.auth.workspaceId, response, next);
+  else next();
+});
+app.use('/api', (request, response, next) => authRequired() ? requireCsrf(request, response, next) : next());
+app.use('/api/linking', (request, response, next) => crossPlatformLinkRoutes(request, response, next));
+app.use('/api/integrations', async (_request, response, next) => {
+  if (authRequired() && !(await hasPlatformSecurity())) {
+    response.status(503).json({error: {message: 'Platform workspace security is not ready'}});
+    return;
+  }
+  next();
+});
+
+app.get('/api/integrations/line/status', async (request, response) => {
+  try {response.json({data: await getLineStatus(request.auth?.workspaceId)});}
+  catch {response.status(503).json({error: {message: 'LINE_STATUS_UNAVAILABLE'}});}
+});
+
+app.post('/api/integrations/line/connections', async (request, response) => {
+  if (!lineEnabled) {response.status(503).json({error: {message: 'LINE connections are not enabled'}}); return;}
+  if (!request.auth) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
+  const body = request.body as {channelId?: unknown; channelSecret?: unknown; accessToken?: unknown};
+  if (typeof body.channelId !== 'string' || typeof body.channelSecret !== 'string' || typeof body.accessToken !== 'string' || !body.channelId.trim() || !body.channelSecret.trim() || !body.accessToken.trim()) {
+    response.status(400).json({error: {message: 'channelId, channelSecret and accessToken are required'}}); return;
+  }
+  try {
+    const connection = await registerLineConnection({workspaceId: request.auth.workspaceId, channelId: body.channelId.trim(), channelSecret: body.channelSecret.trim(), accessToken: body.accessToken.trim()});
+    response.status(201).json({data: connection});
+  } catch {response.status(400).json({error: {message: 'LINE channel credentials could not be verified'}});}
 });
 
 app.get('/api/cases', async (_request, response) => {
@@ -371,8 +546,8 @@ app.post('/api/reviews/:id/resolve', async (request, response) => {
   try {
     const linkedContext = await linkedReviewContextId(request.params.id);
     const result = linkedContext
-      ? await resolveLinkedReview(authenticateLinkingOperator(request.header('authorization')), request.params.id, payload.action, payload.value, payload.expectedLinkVersion as number)
-      : await resolveReviewItem(request.params.id, payload.action, payload.value);
+      ? await resolveLinkedReview(authRequired() ? (request.auth ? sessionLinkingOperator({id: request.auth.id, workspaceId: request.auth.workspaceId}) : (() => {throw new LinkingError(401, 'Authentication required');})()) : authenticateLinkingOperator(request.header('authorization')), request.params.id, payload.action, payload.value, payload.expectedLinkVersion as number)
+      : await resolveReviewItem(request.params.id, payload.action, payload.value, request.auth?.id ?? 'local-user');
     if (!result) {
       response.status(404).json({error: {message: 'Pending review item not found'}});
       return;
@@ -473,9 +648,12 @@ app.get('/api/integrations/gmail/status', async (_request, response) => {
   }
 });
 
-app.get('/api/integrations/gmail/auth', (_request, response) => {
+app.get('/api/integrations/gmail/auth', async (request, response) => {
   try {
-    response.json({data: {url: createGmailAuthUrl()}});
+    if (!request.auth) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
+    const result = await prepareGmailAuth({userId: request.auth.id, workspaceId: request.auth.workspaceId});
+    response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', result.state, {maxAge: 600, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', result.codeVerifier, {maxAge: 600, httpOnly: true, sameSite: 'Lax'})]);
+    response.json({data: {url: result.url}});
   } catch (error) {
     response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to create Gmail auth URL'}});
   }
@@ -483,16 +661,19 @@ app.get('/api/integrations/gmail/auth', (_request, response) => {
 
 app.get('/api/integrations/gmail/callback', async (request, response) => {
   const code = typeof request.query.code === 'string' ? request.query.code : '';
-  if (!code) {
+  const state = typeof request.query.state === 'string' ? request.query.state : '';
+  const cookies = parseCookies(request.header('cookie'));
+  if (!request.auth || !code || !state || cookies.casebee_gmail_state !== state || !cookies.casebee_gmail_verifier) {
     response.status(400).send('Missing Gmail authorization code');
     return;
   }
 
   try {
-    const connection = await handleGmailCallback(code);
+    const connection = await handleGmailCallback({code, state, codeVerifier: cookies.casebee_gmail_verifier, userId: request.auth.id, workspaceId: request.auth.workspaceId});
+    response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'})]);
     response.send(`Gmail connected for ${connection.accountEmail ?? 'unknown account'}. You can close this page.`);
   } catch (error) {
-    response.status(500).send(error instanceof Error ? error.message : 'Failed to connect Gmail');
+    response.status(400).send('Gmail authorization could not be verified.');
   }
 });
 
@@ -528,8 +709,28 @@ app.post('/api/integrations/gmail/skipped/:id/import', async (request, response)
   }
 });
 
+if (serveWeb) {
+  app.use('/api', (_request, response) => {response.status(404).json({error: {message: 'API route not found'}});});
+  app.get('/', (_request, response) => {response.sendFile(webIndex, {headers: {'Cache-Control': 'no-cache'}});});
+  app.use(express.static(webDist, {index: false, redirect: false, dotfiles: 'deny'}));
+}
+
+if (loginOnly && !(await hasWorkspaceSecurity())) {
+  throw new Error('Login-only acceptance requires Workspace RLS and a non-BYPASSRLS application role');
+}
+
 app.listen(port, () => {
   console.log(`Casebee API listening on http://localhost:${port}`);
-  startGmailPollingScheduler();
-  startLinePollingScheduler();
+  if (authRequired()) {
+    if (!privateDataAccessEnabled()) return;
+    void Promise.all([hasWorkspaceSecurity(), hasPlatformSecurity()]).then(([workspaceReady, platformReady]) => {
+      if (workspaceReady && platformReady) {
+        startGmailPollingScheduler();
+        if (lineEnabled) startLinePollingScheduler();
+      } else console.warn('Platform schedulers disabled until Workspace and integration security checks pass');
+    });
+  } else {
+    startGmailPollingScheduler();
+    if (lineEnabled) startLinePollingScheduler();
+  }
 });

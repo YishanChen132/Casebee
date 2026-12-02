@@ -37,9 +37,22 @@ This document records frontend/backend API agreements. Update it whenever an end
 
 ## Implemented Endpoints
 
+### CaseBee Session and Google sign-in
+
+- `GET /api/auth/me` returns the current Session user or HTTP `401`.
+- `GET /api/auth/csrf` sets the CSRF cookie and returns `{data: {token}}`. Authenticated mode returns HTTP `401` when the Session has expired. The web client confirms the token matches the readable cookie before opening the workspace.
+- `GET /api/auth/google/start` sets the existing OIDC state and verifier cookies. A browser navigation redirects to Google on success and returns to the web app with `?auth=start` on failure. Requests with `Accept: application/json` receive `{data: {url}}` on success or HTTP `503` on failure so the sign-in screen can offer a retry.
+- `GET /api/auth/google/callback` returns to the web app after verification. Failed verification returns with `?auth=error`, and cancellation at Google returns with `?auth=cancelled`.
+- With `CASEBEE_LOGIN_ONLY=true`, the callback accepts only the two configured Google-authoritative, verified email addresses. Rejected profiles follow the same error redirect before any user, workspace or session is created. The API also checks the active allowlist when reading a session.
+- `POST /api/auth/logout` requires the CSRF cookie and matching `X-CSRF-Token` header. Success returns `{data: {ok: true}}` after revoking the Session and clearing auth cookies. If the request fails or the response is lost, the web client checks `/api/auth/me` before changing the signed-in state.
+
+### `GET /healthz`
+
+In the login-only profile, returns plain-text `ok` after the API has started. This liveness endpoint performs no database query. Use `GET /api/health` for a manual database connectivity check.
+
 ### `GET /api/health`
 
-Returns API service status.
+Returns API service status and a database connectivity check. A successful check does not verify migrations, RLS, provider credentials, or background jobs.
 
 Current response includes database status:
 
@@ -614,13 +627,18 @@ Response:
 
 ### `POST /api/webhooks/line`
 
-Placeholder endpoint for LINE Messaging API webhook. Signature verification and message persistence are not implemented yet.
+Accepts the raw JSON body signed by LINE in `X-Line-Signature`. In authenticated mode, `destination` selects the Workspace connection, the channel secret verifies the raw request, and accepted events are deduplicated and queued for processing. The webhook uses the LINE signature as authentication.
 
-Current response:
+Malformed payloads return `400`. An unknown destination or invalid signature returns `401`. In hosted mode, LINE ingress is disabled by default. An explicitly disabled webhook, disabled authenticated private-data access, missing Workspace or platform schema protections, or an unavailable inbox returns `503`.
+
+Example response for an enabled connection:
 
 ```json
 {
   "ok": true,
-  "receivedEvents": 0
+  "connectionId": "connection-id",
+  "receivedCount": 1,
+  "acceptedCount": 1,
+  "duplicateCount": 0
 }
 ```

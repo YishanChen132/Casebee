@@ -29,6 +29,20 @@ export async function persistLineWebhook(channelId: string, events: NormalizedLi
   });
 }
 
+export async function persistLineWebhookForConnection(connectionId: string, events: NormalizedLineEvent[]) {
+  let acceptedCount = 0;
+  for (const event of events) {
+    const inserted = await pool.query(`INSERT INTO line_webhook_events
+      (connection_id,external_event_id,external_message_id,event_type,conversation_type,external_conversation_id,sender_id,text_content,event_timestamp,status,last_error)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+    [connectionId, event.eventId, event.messageId, event.eventType, event.conversationType, event.conversationId, event.senderId, event.text, event.timestamp, event.reason ? 'ignored' : 'received', event.reason]);
+    if (inserted.rowCount) acceptedCount++;
+    else await pool.query(`UPDATE line_webhook_events SET next_attempt_at=now() WHERE connection_id=$1
+      AND (external_event_id=$2 OR external_message_id=$3) AND status='failed'`, [connectionId, event.eventId, event.messageId]);
+  }
+  return {connectionId, receivedCount: events.length, acceptedCount, duplicateCount: events.length - acceptedCount};
+}
+
 export async function findLineConnection(channelId: string) {
   const result = await pool.query("SELECT id FROM platform_connections WHERE platform='LINE' AND external_account_id=$1", [channelId]);
   return result.rows[0] ? String(result.rows[0].id) : null;

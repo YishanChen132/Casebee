@@ -311,6 +311,7 @@ export interface CrossPlatformLinkContext {
 
 export interface GmailSkippedMessage {
   id: string;
+  connectionId: string | null;
   gmailMessageId: string;
   gmailThreadId: string | null;
   connectionScope: string | null;

@@ -1,5 +1,108 @@
 # Development Log
 
+## 2026-12-03 - Google Sign-in Release Candidate
+
+- Documented the Git review scope for the first hosted sign-in release. The production browser bundle excludes the Demo data module, and the packaged acceptance checks test paths and static assets for local-only content.
+- Extended Git ignore patterns for local OAuth downloads, keys, common database dumps, and browser test output.
+
+## 2026-12-03 - Free Two-Account Google Sign-in Acceptance
+
+- Added a hosted login-only profile that checks two verified Google addresses before provisioning users. It enforces the private-data and integration gates and keeps the existing OIDC and session flow.
+- Prepared a free Render and Neon setup with verified database TLS, a small API pool, runtime grants for the four authentication tables, and a liveness check that lets the database suspend.
+
+## 2026-12-03 - Hosted Sign-in Release Preparation
+
+- Added a single-origin production entry point that serves the compiled Web and API. The hosted configuration requires authenticated production mode, an explicit database URL and matching HTTPS Google OIDC callback.
+- The migration runner now uses one PostgreSQL connection for the lock, checksums and per-file transactions. Private data, LINE ingress and integration workers stay behind their deployment gates.
+- Documented the two-service Render launch, role and backup checks, separate Google and Gmail consent, and the remaining cross-workspace identity and LINE routing blockers.
+
+## 2026-12-02 - Fixed Onboarding Controls
+
+- Docked the tutorial text, progress, and controls above the bottom safe area. Spotlight targets scroll into the remaining space, with a labeled example for content that cannot be shown.
+- Reduced the Workspace tour to 11 steps. It highlights actual conversation text, AI result fields, the case card and read-only detail preview, customer history and linking controls, and the existing AI review diff and actions.
+- Arrow keys navigate the guide. Escape uses the same per-user completion path as the explicit skip button.
+
+## 2026-12-02 - First-Run Trigger and Task Spotlights
+
+- Kept the completion record scoped to the authenticated user. The acceptance fixture signs in with a fixed account, so a previous completion or skip persists across synthetic sign-ins. The local acceptance tools now include an explicit first-run reset for that fixture.
+- Page overviews keep the main Workspace content visible and reserve spotlight frames for actions. The guide opens message-to-case and contact linking, and highlights the existing AI review controls when a pending review is available.
+- When examples are needed, the guide labels them as instructional and keeps them separate from Workspace data.
+
+## 2026-12-02 - Guided Platform Setup and Settings Replay
+
+- The first Workspace visit welcomes the user and offers Gmail, LINE, or a later setup. Platform steps highlight the existing Settings controls. The user can pause to use those controls and resume the current step.
+- Settings now hosts the replay entry for both provider guides and the Workspace tour. Finishing or skipping a replay returns to that tab and keeps the per-user completion record.
+- The Workspace tour introduces each page before its main tasks. It opens read-only previews of the current conversation and customer details when data exists, and highlights the relevant empty-state controls otherwise.
+
+## 2026-12-02 - Workspace Typography
+
+- Centralized the Traditional Chinese fallback stack, text sizes, and line heights in the shared stylesheet. Forms inherit the same family and use larger text on mobile.
+- Unified disclosure summaries and their supporting text. Message previews and linking history preserve line breaks with the workspace typeface.
+- Kept the portaled exclusion-reason select above the message dialog so options remain visible and clickable.
+
+## 2026-12-02 - Workspace Onboarding Overlay
+
+- The first authenticated Workspace opens on the dashboard and automatically shows the onboarding dialog. Completion or skipping the entire guide is recorded per user. The sidebar can reopen the guide.
+- The Gmail and LINE walkthroughs use short illustrated steps and link to official instructions. Provider credentials and connection status remain in Settings.
+- The tour navigates between real Workspace pages and positions the callout beside each highlighted control. Chromium checked both platform branches and the four targets at 390, 1280 and 1440 px, including keyboard and reduced-motion behavior.
+
+## 2026-12-02 - First Sign-in and Interactive Onboarding
+
+- Added Google handoff and return feedback around the existing OIDC flow. The signed-in Workspace opens after the user completes or skips onboarding. The guide keeps per-user completion records and can be reopened from the sidebar.
+- Added Gmail and LINE instructions with official links and reused the Settings connection controls. The in-progress guide resumes on returning from platform settings. Connection badges reflect API status, and the tour highlights four synthetic Workspace scenes with keyboard controls and reduced-motion support.
+- The loopback acceptance page uses a synthetic login and a disposable test database. Real provider consent, Gmail synchronization and LINE Webhook delivery require separate live acceptance.
+
+## 2026-12-02 - Login Layout and Workspace Guide
+
+- Adjusted the login columns and headline typography to keep the complete slogan on one line on desktop. The mobile layout keeps the slogan's phrases together and wraps the supporting text at sentence boundaries.
+- Reworked the existing two-step guide with an active step indicator, Gmail and LINE summaries, and a four-page Workspace overview. The sidebar can reopen the guide while the existing per-user completion record remains intact.
+
+## 2026-12-02 - Final Integration Acceptance
+
+- Completed the two-step private Workspace guide. It opens platform settings, supports skipping and going back, introduces the four Workspace pages, and records completion per user in browser storage.
+- Reproduced the Messages AI panel intercepting clicks at 1440 px. Bounded the chat and analysis rows so each scrolls within its own space. Real pointer clicks for opening, collapsing and switching to case management passed at 390, 1280 and 1440 px.
+- The Workspace readiness check rejects database roles with SUPERUSER or BYPASSRLS. The isolated PostgreSQL suite passed Migration 009–011 setup, Workspace and CSRF checks, a BYPASSRLS rejection probe, and production cookie flag assertions.
+- Authenticated Browser, Settings, CaseDrawer and Demo acceptance passed. The Demo suite observed 32 requests across all pages and zero API or nonlocal requests. Type check, Production and Demo builds and the whitespace check passed. The prior Linking report and screenshots retained their original hashes.
+- Updated the environment template and deployment guide. Hosted HTTPS, exact registered redirect URIs, real Google consent, Gmail sync, LINE webhook delivery and target database migrations remain pending.
+
+## 2026-12-02 - Settings Layout and Reference Cases
+
+- Gmail and LINE now use full-width stacked cards. The LINE credential form uses three columns on desktop, two on tablets and one on phones.
+- Reference cases use a searchable list with a status filter and a detail pane. On phones the list and detail are shown one at a time. The existing create and deactivate endpoints power management actions, and similarity rules remain visible in Settings.
+- Editing and reactivation require API support. The current reference-case endpoints list, create and deactivate cases.
+
+## 2026-12-02 - Settings Platform Connections
+
+- Gmail and LINE share one Settings card layout and one action that queries both status endpoints. Gmail distinguishes OAuth configuration from user authorization. LINE shows its registered channel separately from Webhook processing history.
+- Gmail authorization and manual sync keep their existing API routes. The LINE form validates the three required fields, masks the secret and token, and clears credentials after verification. The connection badge updates from the status response.
+- The Settings browser suite uses synthetic integrations to check status changes, error feedback, form actions and 1440 px and 390 px layouts. Run it with `node tests/browser/settings-platform-acceptance.mjs`.
+
+## 2026-12-02 - Sign-In Experience
+
+- Reused the CaseBee logo and shared buttons in a responsive sign-in screen. Session initialization, Google hand-off and logout have visible pending states and recovery controls.
+- The workspace opens after Session verification and a matching CSRF cookie. An invalid or unavailable CSRF response keeps the workspace closed. Failed logout checks the server Session, and an unconfirmed result requires rechecking sign-in before the workspace is shown.
+- Google start and callback errors return to a retryable web screen. The browser suite uses synthetic Session records and tests OAuth errors and cancellation without calling a live provider.
+- The isolated Authenticated Browser suite passed loading, keyboard retry, duplicate clicks, OAuth failure and cancellation, CSRF recovery, Session expiry and logout reconciliation. Login layout checks passed at 390, 1280 and 1440 pixels. Live Google OAuth remains pending.
+
+## 2026-12-02 - Authenticated Workspace E2E
+
+- The workspace suite provisions a new local Docker PostgreSQL cluster on loopback with a unique database and non-superuser application role. It verifies the database and role before use, blocks dotenv loading and external requests, and removes the cluster it creates.
+- The Chromium suite passed with synthetic Session records and the real frontend and API. Browser and API assertions cover Session revocation, expiry and re-login, CSRF, Workspace isolation, and Session-only Linking and Review in Customers, Messages and CaseDrawer. Review assertions cover apply, keep and edit, persisted case values and audit actors. A stale Review baseline recovered after explicit re-proposal, and an unlink request with a stale version succeeded after the drawer reloaded. Both stale requests returned HTTP 409.
+- Run both suites with `node tests/api/workspace-isolation.mjs --browser`. The runner uses the local `postgres:16-alpine` image and an installed Playwright Chromium. The database-only run omits `--browser`.
+- Type check, production and Demo builds, and Demo browser acceptance passed. The Demo run recorded 24 requests and zero forbidden requests. The earlier Linking report and all 27 screenshots were verified against their pre-run hashes.
+- Chromium at 1440 × 1000 reproduced a Messages layout issue where the open AI panel blocked pointer access to the case-management tab and the collapse control. The acceptance suite opens Messages separately for the Linking scenario. Live Google, Gmail and LINE acceptance remains pending.
+
+## 2026-12-02 - Authenticated Session Recovery And First-Run Guidance
+
+### Completed
+- Added a browser-side `401` session-expiry event so authenticated API calls return the user to the login screen with an actionable message instead of leaving stale private UI mounted.
+- Added a one-time, browser-local first-run Workspace guide with direct navigation to platform settings or an explicit skip action.
+- Kept onboarding state out of the database and did not change OAuth, integrations, migrations, or external-provider behavior.
+
+### Verification And Limits
+- The guide is keyed by authenticated user ID in `localStorage`; clearing browser storage shows it again.
+- Real Google OAuth, Gmail, LINE, production database access, and deployment remain unverified.
+
 ## 2026-11-27 - Isolated Linking Browser Acceptance
 
 ### Completed

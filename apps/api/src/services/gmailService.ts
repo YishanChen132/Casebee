@@ -1,13 +1,17 @@
 import {Buffer} from 'node:buffer';
+import {createHash, randomBytes} from 'node:crypto';
 import {google} from 'googleapis';
+import {CodeChallengeMethod} from 'google-auth-library';
 import {findGmailSkippedMessageById, markGmailSkippedMessageError, markGmailSkippedMessageRestored, markGmailSkippedMessageRetry, upsertGmailSkippedMessage} from '../repositories/gmailSkippedMessagesRepository.js';
 import {findSenderEmailExclusionRule} from '../repositories/messageExclusionRulesRepository.js';
 import {createMessage, findLatestCaseIdByThreadId, findMessageByGmailMessageId} from '../repositories/messagesRepository.js';
-import {getPlatformConnection, markPlatformSynced, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
+import {getPlatformConnection, getPlatformConnectionById, markPlatformSynced, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
+import {saveIntegrationOAuthState, consumeIntegrationOAuthState, upsertIntegrationRoute} from '../repositories/integrationRepository.js';
 import {inferCustomerName} from './customerNameInference.js';
 import {normalizeEmailBody} from './emailBodyNormalizer.js';
 import {preprocessEmail} from './emailPreprocessor.js';
 import {importMessage} from './messageImportService.js';
+import {pool, withDatabaseTransaction} from '../db/pool.js';
 import {classifyPreparedMessage, type MessageType} from './messageClassifier.js';
 
 const gmailScopes = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/userinfo.email'];
@@ -162,31 +166,50 @@ function triageGmailMessage(input: {from: string; subject: string; text: string}
   return {shouldImport: true, category: 'case_candidate', reason: '可能是客戶或案件相關訊息'};
 }
 
-export function createGmailAuthUrl() {
+export function createGmailAuthUrl(input: {state: string; codeChallenge: string}) {
   const oauth2Client = getOAuthClient();
   return oauth2Client.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
     scope: gmailScopes,
+    state: input.state,
+    code_challenge: input.codeChallenge,
+    code_challenge_method: CodeChallengeMethod.S256,
   });
 }
 
-export async function handleGmailCallback(code: string) {
+export async function prepareGmailAuth(input: {userId: string; workspaceId: string}) {
+  const state = randomBytes(32).toString('base64url');
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+  await saveIntegrationOAuthState({state, provider: 'Gmail', userId: input.userId, workspaceId: input.workspaceId, codeVerifier, expiresAt: new Date(Date.now() + 10 * 60 * 1000)});
+  return {url: createGmailAuthUrl({state, codeChallenge}), state, codeVerifier};
+}
+
+export async function handleGmailCallback(input: {code: string; state: string; codeVerifier: string; userId: string; workspaceId: string}) {
+  if (!await consumeIntegrationOAuthState({state: input.state, provider: 'Gmail', userId: input.userId, workspaceId: input.workspaceId, codeVerifier: input.codeVerifier})) throw new Error('Invalid or expired Gmail authorization state');
   const oauth2Client = getOAuthClient();
-  const {tokens} = await oauth2Client.getToken(code);
+  const {tokens} = await oauth2Client.getToken({code: input.code, codeVerifier: input.codeVerifier});
   oauth2Client.setCredentials(tokens);
 
   const oauth2 = google.oauth2({auth: oauth2Client, version: 'v2'});
   const profile = await oauth2.userinfo.get();
 
-  return upsertPlatformConnection({
-    platform: 'Gmail',
-    accountEmail: profile.data.email ?? null,
-    accessToken: tokens.access_token ?? null,
-    refreshToken: tokens.refresh_token ?? null,
-    scope: tokens.scope ?? null,
-    tokenType: tokens.token_type ?? null,
-    expiryDate: tokens.expiry_date ?? null,
+  const subject = profile.data.id ?? profile.data.email ?? null;
+  if (!subject) throw new Error('Gmail account identity is unavailable');
+  return withDatabaseTransaction(async () => {
+    const connection = await upsertPlatformConnection({
+      platform: 'Gmail',
+      providerAccountSubject: subject,
+      accountEmail: profile.data.email ?? null,
+      accessToken: tokens.access_token ?? null,
+      refreshToken: tokens.refresh_token ?? null,
+      scope: tokens.scope ?? null,
+      tokenType: tokens.token_type ?? null,
+      expiryDate: tokens.expiry_date ?? null,
+    });
+    await upsertIntegrationRoute({connectionId: connection.id, provider: 'Gmail', externalAccountSubject: subject, workspaceId: input.workspaceId});
+    return connection;
   });
 }
 
@@ -197,6 +220,8 @@ export async function getGmailStatus() {
   return {
     configured: config.configured,
     connected: Boolean(connection?.refreshToken || connection?.accessToken),
+    connectionId: connection?.id ?? null,
+    lastError: connection?.lastError ?? null,
     accountEmail: connection?.accountEmail ?? null,
     lastSyncedAt: connection?.lastSyncedAt ?? null,
     redirectUri: config.redirectUri,
@@ -204,8 +229,8 @@ export async function getGmailStatus() {
   };
 }
 
-async function getAuthorizedGmailContext() {
-  const connection = await getPlatformConnection('Gmail');
+async function getAuthorizedGmailContext(connectionId?: string) {
+  const connection = connectionId ? await getPlatformConnectionById(connectionId) : await getPlatformConnection('Gmail');
   const config = getGmailConfigStatus();
   if (!config.configured) {
     throw new Error('Gmail OAuth environment variables are not configured');
@@ -224,13 +249,13 @@ async function getAuthorizedGmailContext() {
   return {gmail: google.gmail({version: 'v1', auth: oauth2Client}), connection};
 }
 
-async function persistSkipped(input: {gmailMessageId: string; gmailThreadId?: string | null; connectionScope?: string | null; sender?: string; subject?: string; snippet?: string; category: string; reason: string; source: string}) {
+async function persistSkipped(input: {connectionId: string; gmailMessageId: string; gmailThreadId?: string | null; connectionScope?: string | null; sender?: string; subject?: string; snippet?: string; category: string; reason: string; source: string}) {
   await upsertGmailSkippedMessage(input);
 }
 
-async function importFetchedGmailMessage(input: {gmailMessageId: string; overrideExclusion?: boolean}) {
-  const {gmail, connection} = await getAuthorizedGmailContext();
-  const existingMessage = await findMessageByGmailMessageId(input.gmailMessageId);
+async function importFetchedGmailMessage(input: {gmailMessageId: string; connectionId?: string; overrideExclusion?: boolean}) {
+  const {gmail, connection} = await getAuthorizedGmailContext(input.connectionId);
+  const existingMessage = await findMessageByGmailMessageId(input.gmailMessageId, connection.id);
   if (existingMessage) {
     return {result: null, existingMessage};
   }
@@ -247,20 +272,20 @@ async function importFetchedGmailMessage(input: {gmailMessageId: string; overrid
     throw new Error('Gmail message has no readable content');
   }
 
-  const existingThreadCaseId = message.data.threadId ? await findLatestCaseIdByThreadId(message.data.threadId) : null;
+  const existingThreadCaseId = message.data.threadId ? await findLatestCaseIdByThreadId(message.data.threadId, {connectionId: connection.id, platform: 'Gmail'}) : null;
   const recovery = classifySkippedGmailRecovery(text, Boolean(existingThreadCaseId));
   const {classification, classificationBucket} = recovery;
 
   if (!input.overrideExclusion) {
     const learnedRule = await findSenderEmailExclusionRule('Gmail', senderEmail);
     if (learnedRule) {
-      await persistSkipped({gmailMessageId: input.gmailMessageId, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`, source: 'sender_rule'});
+      await persistSkipped({connectionId: connection.id, gmailMessageId: input.gmailMessageId, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`, source: 'sender_rule'});
       return {result: null, existingMessage: null};
     }
 
     const triage = triageGmailMessage({from, subject, text});
     if (!triage.shouldImport) {
-      await persistSkipped({gmailMessageId: input.gmailMessageId, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: triage.category, reason: triage.reason, source: 'gmail_triage'});
+      await persistSkipped({connectionId: connection.id, gmailMessageId: input.gmailMessageId, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: triage.category, reason: triage.reason, source: 'gmail_triage'});
       return {result: null, existingMessage: null};
     }
   }
@@ -268,6 +293,7 @@ async function importFetchedGmailMessage(input: {gmailMessageId: string; overrid
   if (input.overrideExclusion && !recovery.shouldImportAsCase) {
     const restoredMessage = await createMessage({
       platform: 'Gmail',
+      connectionId: connection.id,
       senderId: senderEmail,
       senderName: inferCustomerName({from, senderName: parseSenderName(from), senderEmail, subject, text}),
       text,
@@ -301,6 +327,7 @@ async function importFetchedGmailMessage(input: {gmailMessageId: string; overrid
 
   const result = await importMessage({
     platform: 'Gmail',
+    connectionId: connection.id,
     senderId: senderEmail,
     senderName: inferCustomerName({from, senderName: parseSenderName(from), senderEmail, subject, text}),
     text,
@@ -326,8 +353,10 @@ async function importFetchedGmailMessage(input: {gmailMessageId: string; overrid
   return {result, existingMessage: null};
 }
 
-export async function pollGmailMessages() {
-  const {gmail, connection} = await getAuthorizedGmailContext();
+export async function pollGmailMessages(connectionId?: string) {
+  const {gmail, connection} = await getAuthorizedGmailContext(connectionId);
+  const lock = await pool.query("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired", [`gmail-sync:${connection.id}`]);
+  if (!lock.rows[0]?.acquired) throw new Error('Gmail sync is already running');
   const maxResults = Number(process.env.GMAIL_POLL_MAX_RESULTS ?? 10);
   const query = process.env.GMAIL_POLL_QUERY ?? 'newer_than:30d';
   const list = await gmail.users.messages.list({userId: 'me', maxResults: Number.isFinite(maxResults) ? maxResults : 10, q: query});
@@ -341,7 +370,7 @@ export async function pollGmailMessages() {
       continue;
     }
 
-    const existingMessage = await findMessageByGmailMessageId(item.id);
+    const existingMessage = await findMessageByGmailMessageId(item.id, connection.id);
     if (existingMessage) {
       skipped.push({gmailMessageId: item.id, messageId: existingMessage.id, category: 'duplicate', reason: '已匯入過，略過重複 Gmail message id'});
       continue;
@@ -363,21 +392,21 @@ export async function pollGmailMessages() {
 
       const learnedRule = await findSenderEmailExclusionRule('Gmail', senderEmail);
       if (learnedRule) {
-        await persistSkipped({gmailMessageId: item.id, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`, source: 'sender_rule'});
+        await persistSkipped({connectionId: connection.id, gmailMessageId: item.id, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`, source: 'sender_rule'});
         skipped.push({gmailMessageId: item.id, category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`});
         continue;
       }
 
       const triage = triageGmailMessage({from, subject, text});
       if (!triage.shouldImport) {
-        await persistSkipped({gmailMessageId: item.id, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: triage.category, reason: triage.reason, source: 'gmail_triage'});
+        await persistSkipped({connectionId: connection.id, gmailMessageId: item.id, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: triage.category, reason: triage.reason, source: 'gmail_triage'});
         skipped.push({gmailMessageId: item.id, category: triage.category, reason: triage.reason});
         continue;
       }
 
       imported.push(
         await importMessage({
-          platform: 'Gmail',
+          platform: 'Gmail', connectionId: connection.id,
           senderId: senderEmail,
           senderName: inferCustomerName({from, senderName: parseSenderName(from), senderEmail, subject, text}),
           text,
@@ -405,7 +434,7 @@ export async function pollGmailMessages() {
     }
   }
 
-  await markPlatformSynced('Gmail');
+  await markPlatformSynced(connection.id);
   return {
     checkedCount: list.data.messages?.length ?? 0,
     importedCount: imported.length,
@@ -425,13 +454,13 @@ export async function importSkippedGmailMessage(skippedId: string) {
     return null;
   }
   if (skipped.restoredMessageId) {
-    const existingMessage = await findMessageByGmailMessageId(skipped.gmailMessageId);
+    const existingMessage = await findMessageByGmailMessageId(skipped.gmailMessageId, skipped.connectionId ?? undefined);
     return {skipped, result: null, existingMessage, alreadyRestored: true};
   }
 
   await markGmailSkippedMessageRetry(skipped.id);
   try {
-    const imported = await importFetchedGmailMessage({gmailMessageId: skipped.gmailMessageId, overrideExclusion: true});
+    const imported = await importFetchedGmailMessage({gmailMessageId: skipped.gmailMessageId, connectionId: skipped.connectionId ?? undefined, overrideExclusion: true});
     const messageId = imported.result?.message.id ?? imported.existingMessage?.id;
     if (!messageId) {
       throw new Error('Gmail message was not imported and no duplicate message exists');

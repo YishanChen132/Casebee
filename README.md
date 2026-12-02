@@ -85,6 +85,8 @@ cp .env.example .env
 
 不要 commit 真實 API keys、OAuth secrets、LINE channel tokens 或任何 production secrets。
 
+正式多人版的主機選擇、Google 登入驗收、資料庫權限及開放順序請見 [正式部署手冊](docs/03-deployment.md)。
+
 AI 萃取 provider 可透過 `AI_PROVIDER` 切換：
 
 - `AI_PROVIDER=rule`

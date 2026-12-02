@@ -1,6 +1,8 @@
 import type {ReactNode} from 'react';
 import casebeeLogo from '../../assets/casebee.png';
 import {isDemoMode} from '../../services/api';
+import type {AuthUser} from '../../services/api';
+import {Button} from '../ui/Button';
 
 export type PageId = 'dashboard' | 'kanban' | 'customers' | 'messages' | 'settings';
 
@@ -16,6 +18,10 @@ interface AppShellProps {
   activePage: PageId;
   children: ReactNode;
   onNavigate: (page: PageId) => void;
+  user?: AuthUser | null;
+  onLogout?: () => void | Promise<void>;
+  logoutPending?: boolean;
+  logoutError?: string;
 }
 
 const platformConnections = [
@@ -24,7 +30,7 @@ const platformConnections = [
   {label: 'Instagram', status: '保留'},
 ];
 
-export function AppShell({activePage, children, onNavigate}: AppShellProps) {
+export function AppShell({activePage, children, onNavigate, user, onLogout, logoutPending, logoutError}: AppShellProps) {
   return (
     <div className="app-shell">
       <div className="app-shell__frame">
@@ -32,6 +38,15 @@ export function AppShell({activePage, children, onNavigate}: AppShellProps) {
           <div className="app-shell__brand">
             <img className="app-shell__brand-image" src={casebeeLogo} alt="Casebee" />
           </div>
+          {user && onLogout ? <div className="app-shell__account">
+            <span>{user.displayName}</span>
+            <div className="app-shell__account-actions">
+              <Button variant="secondary" size="small" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void onLogout()}>
+                {logoutPending ? '正在登出…' : logoutError ? '重試登出' : '登出'}
+              </Button>
+            </div>
+            {logoutError ? <p role="alert">{logoutError}</p> : null}
+          </div> : null}
 
           <div className="app-shell__section">
             <span className="app-shell__section-label">主選單</span>
@@ -50,7 +65,7 @@ export function AppShell({activePage, children, onNavigate}: AppShellProps) {
               {platformConnections.map((item) => (
                 <div key={item.label} className="app-shell__platform-row">
                   <span>{item.label}</span>
-                  <span className="app-shell__platform-status">{item.status}</span>
+                  {activePage !== 'settings' || item.label === 'Instagram' ? <span className="app-shell__platform-status">{item.status}</span> : null}
                 </div>
               ))}
             </div>

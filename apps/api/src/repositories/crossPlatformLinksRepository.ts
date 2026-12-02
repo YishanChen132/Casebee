@@ -19,13 +19,13 @@ function caseLink(row: Record<string, any>): CaseMessageLink {
 }
 
 export async function requireLinkCustomer(operator: LinkingOperator, id: string) {
-  if (!operator.customerIds.includes(id)) throw new LinkingError(403, 'Customer is outside linking permission scope');
+  if (!operator.workspaceId && !operator.customerIds.includes(id)) throw new LinkingError(403, 'Customer is outside linking permission scope');
   const found = await pool.query('SELECT * FROM customers WHERE id=$1', [id]);
   if (!found.rows[0]) throw new LinkingError(404, 'Customer not found');
   return found.rows[0];
 }
 export async function requireLinkCase(operator: LinkingOperator, id: string, allowExcluded = false) {
-  if (!operator.caseIds.includes(id)) throw new LinkingError(403, 'Case is outside linking permission scope');
+  if (!operator.workspaceId && !operator.caseIds.includes(id)) throw new LinkingError(403, 'Case is outside linking permission scope');
   const found = await pool.query('SELECT * FROM cases WHERE id=$1', [id]);
   const row = found.rows[0];
   if (!row) throw new LinkingError(404, 'Case not found');
@@ -38,7 +38,7 @@ export async function requireLinkMessage(operator: LinkingOperator, id: string, 
   const row = found.rows[0];
   if (!row) throw new LinkingError(404, 'Message not found');
   if (row.case_id) await requireLinkCase(operator, row.case_id, allowExcluded);
-  else if (!operator.messageIds.includes(id)) throw new LinkingError(403, 'Unassigned Message is outside linking permission scope');
+  else if (!operator.workspaceId && !operator.messageIds.includes(id)) throw new LinkingError(403, 'Unassigned Message is outside linking permission scope');
   if (!['Gmail', 'LINE'].includes(row.platform)) throw new LinkingError(400, 'Only Gmail/LINE messages are supported');
   if (row.excluded_at && !allowExcluded) throw new LinkingError(409, 'Excluded Message cannot receive a new link');
   return row;
@@ -173,6 +173,24 @@ export async function withLockedCaseLink<T>(operator: LinkingOperator, id: strin
 }
 
 export async function getCrossPlatformLinkContext(operator: LinkingOperator): Promise<CrossPlatformLinkContext> {
+  if (operator.workspaceId) {
+    const [customers, cases, messages, identities, links, history] = await Promise.all([
+      pool.query('SELECT * FROM customers ORDER BY last_contact_at DESC'),
+      pool.query('SELECT * FROM cases WHERE excluded_at IS NULL ORDER BY updated_at DESC'),
+      pool.query("SELECT * FROM messages WHERE platform IN ('Gmail','LINE') AND excluded_at IS NULL ORDER BY timestamp DESC LIMIT 500"),
+      pool.query('SELECT l.* FROM customer_identity_links l ORDER BY l.created_at'),
+      pool.query('SELECT l.* FROM case_message_links l ORDER BY l.created_at'),
+      pool.query('SELECT * FROM cross_platform_link_history ORDER BY created_at DESC LIMIT 500'),
+    ]);
+    const linkIds = links.rows.map((row) => String(row.id));
+    const reviews = [];
+    for (const messageId of [...new Set(links.rows.map((row) => String(row.message_id)))]) {
+      reviews.push(...(await findReviewItemsByMessageId(messageId)).filter((review) => review.contextLinkId && linkIds.includes(review.contextLinkId)));
+    }
+    return {operatorId: operator.id, customers: customers.rows.map(mapCustomer), cases: cases.rows.map(mapCase), messages: messages.rows.map(mapMessage),
+      identityLinks: identities.rows.map(identity), caseLinks: links.rows.map(caseLink),
+      history: history.rows.map((row) => ({id: row.id, identityLinkId: row.identity_link_id, caseLinkId: row.case_link_id, action: row.action, actor: row.actor, version: row.version, createdAt: iso(row.created_at)!, details: row.details})), reviews};
+  }
   const customers = await pool.query('SELECT * FROM customers WHERE id=ANY($1::text[])', [operator.customerIds]);
   const cases = await pool.query('SELECT * FROM cases WHERE id=ANY($1::text[]) AND customer_id=ANY($2::text[])', [operator.caseIds, operator.customerIds]);
   const caseIds = cases.rows.map((row) => row.id);
