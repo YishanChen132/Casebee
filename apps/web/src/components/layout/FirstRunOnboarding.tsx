@@ -335,7 +335,7 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
   return <dialog ref={dialog} className={`onboarding-dialog onboarding-card${step?.overview ? ' onboarding-dialog--overview' : positioned ? ' onboarding-dialog--anchored' : ''}`}
     aria-labelledby="onboarding-title" onCancel={(event) => {event.preventDefault(); recordCompletion();}} onKeyDown={keyboard}>
     {positioned && !step?.overview ? <div className="onboarding-spotlight" aria-hidden="true" /> : null}
-    <section className="onboarding-panel" ref={coach}>
+    <section className={progress.kind === 'choose' ? 'onboarding-panel onboarding-panel--choose' : 'onboarding-panel'} ref={coach}>
       <header className="onboarding-panel__header">
         <p>{progress.kind === 'tour' ? `工作區導覽 · ${progress.index + 1} / ${scenes.length}`
           : progress.kind === 'platform' ? `${progress.platform} 教學 · ${progress.index + 1} / ${platformGuides[progress.platform].length}` : '首次使用教學'}</p>
@@ -345,6 +345,7 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
         {progress.kind === 'choose' ? <>
           <p>{workspacePreviewEnabled ? '這個工作區使用合成示範資料。你可以先了解 Gmail／LINE 如何連接，或直接開始工作區導覽。'
             : 'CaseBee 將 Gmail 郵件和 LINE 官方帳號的訊息集中到工作區。你想先連接哪一個平台？'}</p>
+          <Button className="onboarding-panel__start" type="button" onClick={startTour}>稍後連接，開始導覽</Button>
           <div className="onboarding-platforms">
             <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'Gmail', index: 0})}>
               <strong>Gmail</strong><span>授權讀取郵件</span>
@@ -366,10 +367,12 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
       </div>
       <footer className="onboarding-panel__actions">
         <Button className="onboarding-panel__skip" variant="ghost" type="button" onClick={recordCompletion}>跳過全部教學</Button>
-        {step ? <Button className="onboarding-panel__back" variant="secondary" type="button" onClick={previous}>上一步</Button> : null}
-        <Button className="onboarding-panel__next" type="button" onClick={tourLast ? recordCompletion : step ? next : startTour}>
-          {tourLast ? '完成教學' : platformLast ? '開始工作區導覽' : step ? '下一步' : '稍後連接，開始導覽'}
-        </Button>
+        {step ? <>
+          <Button className="onboarding-panel__back" variant="secondary" type="button" onClick={previous}>上一步</Button>
+          <Button className="onboarding-panel__next" type="button" onClick={tourLast ? recordCompletion : next}>
+            {tourLast ? '完成教學' : platformLast ? '開始工作區導覽' : '下一步'}
+          </Button>
+        </> : null}
       </footer>
     </section>
   </dialog>;

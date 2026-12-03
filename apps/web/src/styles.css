@@ -142,6 +142,26 @@ body:has(.onboarding-dialog[open]) .app-shell__main { padding-block-end: var(--o
 }
 .onboarding-platform:hover { background: #e0f0e6; }
 .onboarding-platform span { color: #43584c; font-size: var(--type-meta); }
+.onboarding-panel--choose {
+  display: block;
+  height: auto;
+  max-height: calc(100dvh - var(--onboarding-bottom) - max(12px, env(safe-area-inset-top)));
+  max-width: 40rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.onboarding-panel--choose .onboarding-panel__body { gap: 10px; overflow: visible; }
+.onboarding-panel--choose .onboarding-panel__actions { display: flex; padding-block: 3px; }
+.onboarding-panel--choose .onboarding-panel__start {
+  justify-self: start;
+  min-height: 44px;
+  padding-inline: 14px;
+  border-color: #206447;
+  background: #206447;
+}
+@media (max-width: 560px) {
+  .onboarding-panel--choose .onboarding-panel__start { justify-self: stretch; }
+}
 .onboarding-spotlight {
   position: absolute;
   top: var(--guide-target-top);
