@@ -1,5 +1,9 @@
 # Development Log
 
+## Public Google sign-in for the hosted workspace experience
+
+- Added an explicit public sign-in option restricted to the hosted login-only configuration. Google-verified identities can open the synthetic workspace with server-backed sessions. The private data and integration gates continue to apply.
+
 ## Authenticated Workspace Preview
 
 - Added a production build option that opens the existing onboarding and workspace after Session and CSRF checks, with labeled sample data and disabled platform actions.

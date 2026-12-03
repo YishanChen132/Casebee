@@ -7,6 +7,7 @@ const oidcScope = ['openid', 'email', 'profile'];
 const sessionLifetimeMs = 8 * 60 * 60 * 1000;
 const oauthStateLifetimeMs = 10 * 60 * 1000;
 export const loginOnly = process.env.CASEBEE_LOGIN_ONLY === 'true';
+export const publicGoogleLogin = loginOnly && process.env.CASEBEE_GOOGLE_PUBLIC_LOGIN === 'true';
 const allowedEmails = new Set((process.env.CASEBEE_GOOGLE_ALLOWED_EMAILS ?? '').split(',').map((email) => email.trim().toLowerCase()));
 
 export function hasValidGoogleAllowlist() {
@@ -14,7 +15,8 @@ export function hasValidGoogleAllowlist() {
 }
 
 export function isGoogleEmailAllowed(email: string | null | undefined) {
-  return !loginOnly || (typeof email === 'string' && allowedEmails.has(email.toLowerCase()));
+  return !loginOnly || (typeof email === 'string' &&
+    (publicGoogleLogin ? email.trim().length > 0 : allowedEmails.has(email.toLowerCase())));
 }
 
 export function authRequired() {
@@ -92,9 +94,9 @@ export async function completeGoogleLogin(input: {code: string; state: string; c
   const ticket = await client.verifyIdToken({idToken: tokens.id_token, audience: process.env.GOOGLE_OIDC_CLIENT_ID});
   const payload = ticket.getPayload();
   if (!payload?.sub || !payload.nonce || !equalHash(saved.nonceHash, hashAuthSecret(payload.nonce))) throw new Error('Invalid Google OIDC identity');
-  // Google is authoritative for Gmail and Google Workspace addresses only.
+  // An email allowlist additionally needs a mailbox for which Google is authoritative.
   if (loginOnly && (!isGoogleEmailAllowed(payload.email) || payload.email_verified !== true ||
-    !(payload.email?.toLowerCase().endsWith('@gmail.com') || payload.hd))) {
+    (!publicGoogleLogin && !(payload.email?.toLowerCase().endsWith('@gmail.com') || payload.hd)))) {
     throw new Error('Google account is not allowed');
   }
   const user = await upsertUserWithPrivateWorkspace({provider: 'google', providerSubject: payload.sub, email: payload.email ?? null, displayName: payload.name ?? payload.email ?? 'CaseBee 使用者'});

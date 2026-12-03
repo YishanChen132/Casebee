@@ -2,7 +2,7 @@
 
 ## US$0 雙帳號登入驗收
 
-用 **Render Hobby 的 Free Node Web Service＋Neon Free PostgreSQL 16**，透過 Render 配發的 HTTPS 網址提供網頁與同源 API。資料庫持久保存 Session、使用者與 Workspace。這個配置供兩人驗收登入；私人資料、Gmail／LINE、Webhook 與排程維持關閉。Render 的 Web filesystem 可重建，因此 Session 保存在 Neon。
+用 **Render Hobby 的 Free Node Web Service＋Neon Free PostgreSQL 16**，透過 Render 配發的 HTTPS 網址提供網頁與同源 API。資料庫持久保存 Session、使用者與 Workspace。登入體驗可使用雙帳號名單，或接受經 Google 驗證的帳號。私人資料、Gmail／LINE、Webhook 與排程維持關閉。Render 的 Web filesystem 可重建，因此 Session 保存在 Neon。
 
 - **Render** 提供 512 MB RAM、0.1 CPU，Hobby Workspace 每月共用 750 免費實例小時、5 GB outbound bandwidth 與 500 Starter 建置分鐘。閒置 15 分鐘後休眠，冷啟動約一分鐘。沒有付款方式時，流量用盡會暫停服務，建置時間用盡會暫停新建置。連 Neon 的對外流量也計入用量。若 Render 因對外流量暫停服務，先停止驗收並確認用量。短期備案是同區 Render Free PostgreSQL，需另行核准，並接受 30 天到期及無自動備份。 [Render Free](https://render.com/docs/free) · [Outbound Bandwidth](https://render.com/docs/outbound-bandwidth) · [Build Pipeline](https://render.com/docs/build-pipeline)
 - **Neon** 的現行 Free 價格頁列每專案每月 100 CU-hours、5 GB network transfer 與 1 GB 儲存，閒置 5 分鐘停止運算。用盡運算或流量額度會停到下期。0.25 CU 直連最多 112 條 PostgreSQL 連線，105 條可用於應用程式，驗收版 API pool 上限 3 條，閒置及連線等待各 10 秒。建專案時以 Console 實際 Free 額度為準，保留無付款方式及 Free 設定。 [Neon Pricing](https://neon.com/pricing) · [連線限制](https://neon.com/docs/connect/connection-pooling)
@@ -55,14 +55,15 @@ npm run start --workspace @casebee/api
 | `CASEBEE_WEB_ORIGIN`, `FRONTEND_URL` | `https://<實際服務名>.onrender.com`，無尾斜線 |
 | `GOOGLE_OIDC_REDIRECT_URI` | 與 Google Client 登記完全相同的 HTTPS callback |
 | `GOOGLE_OIDC_CLIENT_ID`, `GOOGLE_OIDC_CLIENT_SECRET` | 驗收用 Google Client，Secret 只放 Render |
-| `CASEBEE_GOOGLE_ALLOWED_EMAILS` | 兩個確切 email，以逗號分隔 |
+| `CASEBEE_GOOGLE_PUBLIC_LOGIN` | 公開登入體驗設 `true`，保留 `CASEBEE_LOGIN_ONLY=true`。伺服器驗證 Google ID token 與 `email_verified`，以 `sub` 建立或查找 Workspace。 |
+| `CASEBEE_GOOGLE_ALLOWED_EMAILS` | 雙帳號模式填兩個確切 email，以逗號分隔。公開登入體驗留空。 |
 | `DATABASE_URL` | API 角色的 Neon 直連 URL，`sslmode=verify-full` |
 | `CASEBEE_DATA_ACCESS_ENABLED`, `CASEBEE_LINE_ENABLED`, `GMAIL_AUTO_POLL_ENABLED`, `LINE_WORKER_ENABLED` | `false` |
 | `VITE_WORKSPACE_PREVIEW_ENABLED` | Build Command 設為 `true`。通過真實 Session 與 CSRF 驗證後，可瀏覽合成工作區。資料只存在瀏覽器記憶體，重新整理、登出或換帳號時重建。 |
 | `AI_PROVIDER` | `rule` |
 | `API_PORT`, `CASEBEE_TEST_MODE`、Gmail／LINE 與加密金鑰 | 留空或保留未設定，`PORT` 由 Render 提供 |
 
-核准後部署已審查版本。確認 HTTP 導 HTTPS、Cookie 的 Secure／HttpOnly／SameSite=Lax、同源 CORS、缺 CSRF 的登出回 403。A／B 分別登入建立不同 Workspace，重登沿用原本的 Workspace，登出 A 後 B 仍可用。用第三個帳號驗證拒絕登入，確認私人資料與整合 API 回 503。等兩個服務閒置後重測冷啟動與 Session；若 Google 回呼未在有效期內返回，從首頁重新開始。Google Console 接受實際網域、Render 到 Neon 的 TLS、冷啟動與真實帳號是這輪部署後的驗收項目。
+核准後部署已審查版本。確認 HTTP 導 HTTPS、Cookie 的 Secure／HttpOnly／SameSite=Lax、同源 CORS、缺 CSRF 的登出回 403。A／B 分別登入建立不同 Workspace，重登沿用原本的 Workspace，登出 A 後 B 仍可用。雙帳號模式用第三個帳號驗證拒絕登入。公開登入體驗應驗證原名單以外的 Google 已驗證帳號可登入。兩種模式均要求私人資料與整合 API 維持封鎖。等兩個服務閒置後重測冷啟動與 Session。Google Console 接受實際網域、Render 到 Neon 的 TLS、冷啟動與真實帳號是這輪部署後的驗收項目。
 
 首次登入後確認教學會自動開啟。完成或跳過後可瀏覽合成示範工作區，工作區操作只更新此分頁記憶體。確認瀏覽過程只有 Session 相關 API 請求，私人資料、Gmail／LINE、Webhook 與排程維持關閉。
 

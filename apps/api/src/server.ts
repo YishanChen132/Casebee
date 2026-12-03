@@ -24,7 +24,7 @@ import {acceptLineWebhook, acceptWorkspaceLineWebhook, getLineStatus, LineWebhoo
 import {crossPlatformLinkRoutes} from './crossPlatformLinkRoutes.js';
 import {authenticateLinkingOperator, LinkingError, sessionLinkingOperator} from './services/linkingAuthorization.js';
 import {linkedReviewContextId, resolveLinkedReview} from './services/crossPlatformLinkingService.js';
-import {authRequired, beginGoogleLogin, clearAuthCookies, clearOidcCookies, completeGoogleLogin, createCookie, hasValidGoogleAllowlist, loginOnly, oidcConfigured, oidcCookies, parseCookies, privateDataAccessEnabled, publicUser, sessionCookie} from './services/authService.js';
+import {authRequired, beginGoogleLogin, clearAuthCookies, clearOidcCookies, completeGoogleLogin, createCookie, hasValidGoogleAllowlist, loginOnly, oidcConfigured, oidcCookies, parseCookies, privateDataAccessEnabled, publicGoogleLogin, publicUser, sessionCookie} from './services/authService.js';
 import {revokeSession} from './repositories/authRepository.js';
 import {issueCsrfCookie, requireCsrf, requireSession, loadSession} from './middleware/auth.js';
 import {bindWorkspaceRequest} from './db/workspaceTransaction.js';
@@ -37,8 +37,9 @@ const lineEnabled = !loginOnly && (process.env.CASEBEE_LINE_ENABLED === 'true' |
 const webDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
 const webIndex = fileURLToPath(new URL('../../web/dist/index.html', import.meta.url));
 if (loginOnly) {
-  if (!serveWeb || !hasValidGoogleAllowlist()) {
-    throw new Error('Login-only acceptance requires hosted mode and two distinct Google email addresses');
+  if (!serveWeb) throw new Error('Login-only acceptance requires hosted mode');
+  if (!publicGoogleLogin && !hasValidGoogleAllowlist()) {
+    throw new Error('Login-only acceptance requires two distinct Google email addresses or explicit public login');
   }
   const configuredDatabase = process.env.DATABASE_URL ?? '';
   const databaseUrl = URL.canParse(configuredDatabase) ? new URL(configuredDatabase) : null;
