@@ -1,18 +1,24 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {RagExample, RuleScheduleStatus} from '@casebee/shared';
-import {getMessageExclusionRules, getRagExamples, getRuleStatus, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
+import {getMessageExclusionRules, getRagExamples, getRuleStatus, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type AuthUser, type MessageExclusionRule} from '../services/api';
 import {SettingsReferenceCases} from './SettingsReferenceCases';
 import {SettingsPlatformConnections} from './SettingsPlatformConnections';
 import {Button} from '../components/ui/Button';
 import type {GuideStart} from '../components/layout/FirstRunOnboarding';
 import {displayText} from '../utils/displayText';
 
-export type SettingsSection = 'platform' | 'rules' | 'exclusions' | 'rag' | 'guide';
+export type SettingsSection = 'platform' | 'rules' | 'exclusions' | 'rag' | 'guide' | 'account';
 
-export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
+export function SettingsPage({activeSection, onSectionChange, onOpenGuide, account}: {
   activeSection: SettingsSection;
   onSectionChange: (section: SettingsSection) => void;
   onOpenGuide?: (start: GuideStart) => void;
+  account?: {
+    user: Pick<AuthUser, 'displayName' | 'email'>;
+    onLogout: () => Promise<void>;
+    logoutPending: boolean;
+    logoutError: string;
+  };
 }) {
   const [ruleRunStatus, setRuleRunStatus] = useState('尚未執行');
   const [ruleStatus, setRuleStatus] = useState<RuleScheduleStatus | null>(null);
@@ -71,6 +77,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
     ['platform', '平台連接'], ['rules', '提醒規則'], ['exclusions', '寄件者排除規則'], ['rag', '參考案例管理'],
   ];
   if (onOpenGuide) sections.push(['guide', '使用教學']);
+  if (account) sections.push(['account', '帳號']);
 
   return (
     <div className="page-stack">
@@ -140,6 +147,19 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
         <SettingsReferenceCases examples={ragExamples} loadState={ragLoadState} onReload={loadReferenceCases}
           onCreated={(item) => setRagExamples((current) => [item, ...current])}
           onUpdated={(item) => setRagExamples((current) => current.map((example) => example.id === item.id ? item : example))} />
+        {activeSection === 'account' && account ? <article className="page-card settings-account" aria-labelledby="settings-account-title">
+          <div className="settings-account__row">
+            <div>
+              <h2 id="settings-account-title">帳號資訊</h2>
+              <strong>{account.user.displayName}</strong>
+              {account.user.email ? <p>{account.user.email}</p> : null}
+            </div>
+            <Button variant="secondary" type="button" disabled={account.logoutPending} aria-busy={account.logoutPending} onClick={() => void account.onLogout()}>
+              {account.logoutPending ? '正在登出…' : account.logoutError ? '重試登出' : '登出'}
+            </Button>
+          </div>
+          {account.logoutError ? <p role="alert">{account.logoutError}</p> : null}
+        </article> : null}
       </section>
     </div>
   );

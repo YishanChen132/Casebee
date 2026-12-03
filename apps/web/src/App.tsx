@@ -199,15 +199,15 @@ export function App() {
   }
 
   const workspace = (
-    <AppShell activePage={activePage} onNavigate={(page) => handleNavigate(page)} user={user}
-      onLogout={authRequired ? handleLogout : undefined}
-      logoutPending={logoutPending} logoutError={logoutError}>
+    <AppShell activePage={activePage} onNavigate={(page) => handleNavigate(page)}>
       {activePage === 'dashboard' ? <DashboardPage onNavigate={handleNavigate} /> : null}
       {activePage === 'kanban' ? <KanbanPage onNavigate={handleNavigate} targetCaseId={navigationTarget.caseId} guideView={navigationTarget.caseGuideView} /> : null}
       {activePage === 'customers' ? <CustomersPage onNavigate={handleNavigate} targetCustomerId={navigationTarget.customerId} guideView={navigationTarget.customerGuideView} /> : null}
       {activePage === 'messages' ? <MessagesPage onNavigate={handleNavigate} targetMessageId={navigationTarget.messageId} targetReviewOnly={navigationTarget.reviewOnly} guideView={navigationTarget.messageGuideView} /> : null}
       {activePage === 'settings' ? <SettingsPage activeSection={navigationTarget.settingsSection ?? 'platform'}
-        onSectionChange={(section) => handleNavigate('settings', {settingsSection: section})} onOpenGuide={guideUser ? setGuideReplay : undefined} /> : null}
+        onSectionChange={(section) => handleNavigate('settings', {settingsSection: section})}
+        onOpenGuide={guideUser ? setGuideReplay : undefined}
+        account={authRequired && user ? {user, onLogout: handleLogout, logoutPending, logoutError} : undefined} /> : null}
     </AppShell>
   );
 

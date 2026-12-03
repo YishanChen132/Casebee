@@ -177,9 +177,6 @@ body:has(.onboarding-dialog[open]) .app-shell__main { padding-block-end: var(--o
 @media (prefers-reduced-motion: reduce) {
   .onboarding-dialog .ui-button { transition: none; }
 }
-.app-shell__account { display: grid; justify-items: start; gap: 6px; padding: 0 4px; font-size: var(--type-meta); overflow-wrap: anywhere; }
-.app-shell__account-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.app-shell__account p { margin: 0; color: #8e3035; line-height: 1.5; }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--shell-bg); font-size: var(--type-body); line-height: var(--leading-body); }
@@ -245,7 +242,12 @@ a { color: inherit; text-decoration: none; }
 .settings-section-nav__button--active { border-color: var(--text-primary); background: var(--text-primary); color: white; }
 .settings-grid[data-settings-section="platform"] .settings-section:not(.settings-section--platform), .settings-grid[data-settings-section="rules"] .settings-section:not(.settings-section--rules), .settings-grid[data-settings-section="exclusions"] .settings-section:not(.settings-section--exclusions), .settings-grid[data-settings-section="rag"] .settings-section:not(.settings-section--rag) { display: none; }
 .settings-grid[data-settings-section="guide"] > :not(.settings-section--guide) { display: none; }
-.settings-grid[data-settings-section="platform"], .settings-grid[data-settings-section="guide"] { grid-template-columns: minmax(0, 1fr); }
+.settings-grid[data-settings-section="account"] > :not(.settings-account) { display: none; }
+.settings-grid[data-settings-section="platform"], .settings-grid[data-settings-section="guide"], .settings-grid[data-settings-section="account"] { grid-template-columns: minmax(0, 1fr); }
+.settings-account__row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; overflow-wrap: anywhere; }
+.settings-account__row > div { min-width: 0; }
+.settings-account .ui-button { min-height: 44px; }
+.settings-account [role="alert"] { margin-top: 10px; color: #8e3035; }
 .settings-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .settings-guide-actions .ui-button { min-height: 44px; }
 .settings-grid[data-settings-section="platform"] .settings-section--platform { order: -1; }
