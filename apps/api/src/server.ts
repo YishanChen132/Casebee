@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
 import './config/env.js';
-import {checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity} from './db/pool.js';
+import {assertWorkspaceSecurity, checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity} from './db/pool.js';
 import {resolveAlert} from './repositories/alertsRepository.js';
 import {findAllCases, findCaseById, findCaseDetailById, markCaseAsNonCase, restoreNonCaseCase, updateCaseFields} from './repositories/casesRepository.js';
 import {findCustomerDetailById, findCustomerSummaries} from './repositories/customersRepository.js';
@@ -716,9 +716,7 @@ if (serveWeb) {
   app.use(express.static(webDist, {index: false, redirect: false, dotfiles: 'deny'}));
 }
 
-if (loginOnly && !(await hasWorkspaceSecurity())) {
-  throw new Error('Login-only acceptance requires Workspace RLS and a non-BYPASSRLS application role');
-}
+if (loginOnly) await assertWorkspaceSecurity();
 
 app.listen(port, () => {
   console.log(`Casebee API listening on http://localhost:${port}`);

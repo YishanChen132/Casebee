@@ -120,21 +120,59 @@ export async function checkDatabase() {
   return {status: 'connected', latencyMs: Date.now() - startedAt};
 }
 
-let workspaceSecurityCheck: Promise<boolean> | null = null;
-export function hasWorkspaceSecurity() {
-  workspaceSecurityCheck ??= pool.query(`
+const workspaceRlsTables = [
+  'customers', 'cases', 'messages', 'message_reply_status_history', 'message_exclusion_rules', 'alerts',
+  'ai_extractions', 'ai_review_items', 'ai_review_history', 'rag_examples', 'business_profiles',
+  'business_risk_scores', 'business_verification_attempts', 'gmail_skipped_messages', 'platform_connections',
+  'line_webhook_events', 'customer_identity_links', 'case_message_links', 'cross_platform_link_history',
+];
+
+function workspaceDatabaseError(error: unknown) {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (code === '28P01' || code === '28000') return 'Database authentication failed (' + code + '). Check the API role and password in DATABASE_URL';
+  if (code === '42501') return 'Database denied the Workspace catalog query (42501)';
+  if (code === '3D000') return 'Database in DATABASE_URL does not exist (3D000)';
+  if (error instanceof Error) {
+    if (/client password must be (a string|a non-empty string)/.test(error.message)) return 'Database password missing from DATABASE_URL';
+    if (/connection timeout|timeout exceeded when trying to connect/i.test(error.message)) return 'Timed out connecting to the database';
+  }
+  const connectionErrorCodes = [
+    'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT',
+    'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  ];
+  if (typeof code === 'string' && (connectionErrorCodes.includes(code) || /^[0-9A-Z]{5}$/.test(code))) {
+    return 'Workspace database check failed (' + code + ')';
+  }
+  // Driver messages may contain connection details. Report only classified failures.
+  return 'Workspace database check failed before the security requirements could be verified';
+}
+
+let workspaceSecurityCheck: Promise<string | null> | null = null;
+function workspaceSecurityFailure() {
+  return workspaceSecurityCheck ??= pool.query<{workspace_role_safe: boolean | null; rls_count: number}>(`
     SELECT
       (SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname = current_user) AS workspace_role_safe,
-      (SELECT COUNT(*) = cardinality($1::text[]) FROM pg_class
-       WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1::text[])
-         AND relrowsecurity AND relforcerowsecurity) AS rls_ready
-  `, [[
-    'customers', 'cases', 'messages', 'message_reply_status_history', 'message_exclusion_rules', 'alerts',
-    'ai_extractions', 'ai_review_items', 'ai_review_history', 'rag_examples', 'business_profiles',
-    'business_risk_scores', 'business_verification_attempts', 'gmail_skipped_messages', 'platform_connections',
-    'line_webhook_events', 'customer_identity_links', 'case_message_links', 'cross_platform_link_history',
-  ]]).then((result) => result.rows[0]?.workspace_role_safe === true && result.rows[0]?.rls_ready === true).catch(() => false);
-  return workspaceSecurityCheck;
+      (SELECT COUNT(*)::int FROM pg_class
+       WHERE relnamespace = to_regnamespace('public') AND relname::text = ANY($1::text[])
+         AND relkind IN ('r', 'p') AND relrowsecurity AND relforcerowsecurity) AS rls_count
+  `, [workspaceRlsTables]).then(({rows: [result]}) => {
+    if (result?.workspace_role_safe !== true) return 'Database application role is superuser, has BYPASSRLS, or could not be verified';
+    if (!Number.isInteger(result.rls_count)) return 'Workspace database check returned an invalid RLS count';
+    if (result.rls_count !== workspaceRlsTables.length) {
+      return 'Workspace RLS is enabled and forced on ' + result.rls_count + '/' + workspaceRlsTables.length + ' required tables in the configured database';
+    }
+    return null;
+  }).catch(workspaceDatabaseError);
+}
+
+export async function hasWorkspaceSecurity() {
+  return (await workspaceSecurityFailure()) === null;
+}
+
+export async function assertWorkspaceSecurity() {
+  const failure = await workspaceSecurityFailure();
+  if (failure) throw new Error('Login-only Workspace startup check: ' + failure);
 }
 
 let platformSecurityCheck: Promise<boolean> | null = null;
