@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type FormEvent} from 'react';
 import type {Platform, RagExample} from '@casebee/shared';
 import {Button} from '../components/ui/Button';
 import {Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger} from '../components/ui/dialog';
-import {createRagExample, deactivateRagExample, isDemoMode} from '../services/api';
+import {createRagExample, deactivateRagExample, usesSyntheticWorkspace, workspacePreviewEnabled} from '../services/api';
 import {displayText} from '../utils/displayText';
 
 const platforms: Platform[] = ['Manual', 'Gmail', 'LINE', 'Instagram'];
@@ -171,7 +171,7 @@ export function SettingsReferenceCases({examples, loadState, onReload, onCreated
         <h2>參考案例管理</h2>
         {loadState === 'ready' ? <p>{examples.length} 筆案例 · {activeCount} 筆啟用</p> : null}
       </div>
-      {!isDemoMode && loadState === 'ready' ? <CreateReferenceCase onCreated={(item) => {
+      {!usesSyntheticWorkspace && loadState === 'ready' ? <CreateReferenceCase onCreated={(item) => {
         onCreated(item);
         setQuery('');
         setStatus('all');
@@ -185,7 +185,7 @@ export function SettingsReferenceCases({examples, loadState, onReload, onCreated
       <p role="alert">無法載入參考案例。</p><Button type="button" variant="secondary" onClick={() => void onReload()}>重新載入</Button>
     </div> : null}
     {loadState === 'ready' ? <>
-      {isDemoMode ? <p>公開 Demo 提供合成案例供瀏覽。</p> : null}
+      {usesSyntheticWorkspace ? <p>{workspacePreviewEnabled ? '此處提供合成案例供瀏覽。' : '公開 Demo 提供合成案例供瀏覽。'}</p> : null}
       {feedback ? <p className={feedback.error ? 'reference-error' : 'reference-notice'} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p> : null}
       <div className="reference-workspace" data-detail-open={showDetail}>
         <div className="reference-browser">
@@ -218,7 +218,7 @@ export function SettingsReferenceCases({examples, loadState, onReload, onCreated
               <h3 id="reference-case-title" tabIndex={-1} ref={heading}>{displayText(selected.title, '未命名案例')}</h3>
               <p>{displayText(selected.projectItem, '未命名專案')} · {selected.platform}</p>
             </div>
-            {selected.isActive && !isDemoMode ? <Button type="button" variant="secondary" disabled={Boolean(pendingId)}
+            {selected.isActive && !usesSyntheticWorkspace ? <Button type="button" variant="secondary" disabled={Boolean(pendingId)}
               onClick={() => void deactivate(selected)}>{pendingId === selected.id ? '停用中…' : '停用案例'}</Button> : null}
           </header>
           <dl className="reference-facts">

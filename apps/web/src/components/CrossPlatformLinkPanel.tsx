@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CrossPlatformLinkContext, MessageEvent} from '@casebee/shared';
-import {authRequired, isDemoMode, linkingApi} from '../services/api';
+import {authRequired, usesSyntheticWorkspace, workspacePreviewEnabled, linkingApi} from '../services/api';
 
 interface CrossPlatformLinkPanelProps {
   customerId?: string;
@@ -42,9 +42,9 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
     setNotice('');
     setEdit(null);
     setBusy(false);
-    if (isDemoMode || authRequired) {
+    if (usesSyntheticWorkspace || authRequired) {
       let active = true;
-      void linkingApi.context(isDemoMode ? 'demo' : undefined).then((next) => {
+      void linkingApi.context(usesSyntheticWorkspace ? 'demo' : undefined).then((next) => {
         if (active) setContext(next);
       }).catch(() => {
         if (active) setNotice(authRequired ? '登入狀態已失效，請重新登入後再操作。' : 'Demo 連結資料載入失敗。');
@@ -57,7 +57,7 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
   const source = ctx?.messages.find((message) => !message.excludedAt && message.id === (messageId ?? sourceId));
   const customerTarget = ctx?.customers.find((customer) => customer.id === customerTargetId);
   const caseTarget = ctx?.cases.find((item) => !item.excludedAt && item.id === caseTargetId);
-  const showTechnicalDetails = !(isDemoMode && hideDemoTechnicalDetails);
+  const showTechnicalDetails = !(usesSyntheticWorkspace && hideDemoTechnicalDetails);
   const caseLabel = (id: string | null | undefined) => {
     if (!id) return '無';
     const item = ctx?.cases.find((candidate) => candidate.id === id);
@@ -82,14 +82,14 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
   );
 
   const run = async (operation?: () => Promise<unknown>, refreshParent = false) => {
-    if (busy || (!isDemoMode && !authRequired && !token.trim())) return;
+    if (busy || (!usesSyntheticWorkspace && !authRequired && !token.trim())) return;
     const current = ++generation.current;
     setBusy(true);
     setNotice('');
     try {
       if (operation) await operation();
       if (generation.current !== current) return;
-      const next = await linkingApi.context(isDemoMode ? 'demo' : authRequired ? undefined : token);
+      const next = await linkingApi.context(usesSyntheticWorkspace ? 'demo' : authRequired ? undefined : token);
       if (generation.current !== current) return;
       setContext(next);
       setEdit(null);
@@ -130,13 +130,13 @@ export function CrossPlatformLinkPanel({customerId, caseId, messageId, onChanged
   const caseValid = Boolean(source && caseTarget && source.caseId !== caseTarget.id &&
     !observedCaseLink?.active);
 
-  const credential = isDemoMode ? 'demo' : authRequired ? undefined : token;
+  const credential = usesSyntheticWorkspace ? 'demo' : authRequired ? undefined : token;
   return (
     <section className="detail-section cross-platform-link-panel">
        <h3>Linking：客戶身分與案件關聯</h3>
-       <p>{isDemoMode ? '公開 Demo 使用合成連結資料；所有建立、解除與審核操作只保留在目前分頁，重新整理即恢復。' : authRequired ? '已使用目前登入者與 Workspace 權限。關聯資料會由伺服器自動載入，切換客戶、案件或訊息後會重新驗證。' : '須由伺服器啟用並授權操作人員。權杖僅保留於此面板的記憶體，不會儲存。'}</p>
+       <p>{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '此處使用合成連結資料；操作只保留在目前分頁，重新整理即恢復。' : '公開 Demo 使用合成連結資料；所有建立、解除與審核操作只保留在目前分頁，重新整理即恢復。') : authRequired ? '已使用目前登入者與 Workspace 權限。關聯資料會由伺服器自動載入，切換客戶、案件或訊息後會重新驗證。' : '須由伺服器啟用並授權操作人員。權杖僅保留於此面板的記憶體，不會儲存。'}</p>
        <p>{showTechnicalDetails ? '別名與附加連結保留原始客戶卡片、case_id 與原始統計，目標客戶可檢視關聯訊息。解除連結不會還原人工已採用的欄位。' : '別名與附加連結保留原始客戶卡片與原始統計，目標客戶可檢視關聯訊息。解除連結不會還原人工已採用的欄位。'}</p>
-       {!isDemoMode && !authRequired ? <>
+       {!usesSyntheticWorkspace && !authRequired ? <>
         <label>操作人員權杖
           <input type="password" autoComplete="off" spellCheck={false} value={token} onChange={(event) => {
             generation.current += 1;

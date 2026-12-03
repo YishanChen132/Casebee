@@ -2,6 +2,7 @@ import {useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react';
 import type {NavigateToPage, NavigationTarget} from '../../App';
 import {Button} from '../ui/Button';
 import type {PageId} from './AppShell';
+import {workspacePreviewEnabled} from '../../services/api';
 
 const anchor = (name: string) => `[data-onboarding-target="${name}"]`;
 
@@ -56,6 +57,19 @@ const platformGuides: Record<'Gmail' | 'LINE', GuideStep[]> = {
       action: anchor('line-credentials'),
       source: {label: 'LINE 官方 Webhook 說明', url: 'https://developers.line.biz/en/docs/messaging-api/building-bot/'},
     },
+  ],
+};
+
+const previewPlatformDescriptions = {
+  Gmail: [
+    'Google 登入用於確認身分。日後連接 Gmail 時，需要另外授權讀取郵件。',
+    '正式連接 Gmail 時，會由 Google 顯示帳號選擇與郵件讀取權限。登入體驗期間維持停用。',
+    '完成授權後，可在平台設定確認授權帳號與連線狀態。此處顯示的是停用中的示範平台。',
+  ],
+  LINE: [
+    '正式串接會從 LINE 官方帳號後台開啟 Messaging API。登入體驗只展示設定位置。',
+    '正式設定需要同一頻道的 Channel ID、Channel Secret 和 Access Token。請勿在體驗版輸入任何憑證。',
+    '正式上線時需在平台設定驗證 Bot，並在 LINE 後台設定 HTTPS Webhook。此體驗期間維持停用。',
   ],
 };
 
@@ -152,6 +166,7 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
   const tour = progress?.kind === 'tour' ? scenes[progress.index] : undefined;
   const platform = progress?.kind === 'platform' ? platformGuides[progress.platform] : undefined;
   const step = tour ?? (platform && progress?.kind === 'platform' ? platform[progress.index] : undefined);
+  const previewPlatform = workspacePreviewEnabled && progress?.kind === 'platform' ? progress.platform : undefined;
   const stepPage = tour?.page ?? (platform ? 'settings' : undefined);
 
   useLayoutEffect(() => {
@@ -220,7 +235,7 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
       position();
     });
     const refresh = (reveal = false) => {
-      const next = findTargets(step.targets);
+      const next = findTargets(previewPlatform ? [anchor(previewPlatform === 'Gmail' ? 'gmail-status' : 'line-status')] : step.targets);
       if (!next.length) {
         targets.forEach((target) => resize.unobserve(target));
         targets = [];
@@ -257,7 +272,7 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
       window.removeEventListener('resize', reveal);
       window.removeEventListener('scroll', position, true);
     };
-  }, [open, step, stepPage, activePage]);
+  }, [open, step, stepPage, activePage, previewPlatform]);
 
   const go = (next: Progress) => {
     setProgress(next);
@@ -328,7 +343,8 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
       <div className="onboarding-panel__body" key={title}>
         <h2 id="onboarding-title" tabIndex={-1} ref={heading}>{title}</h2>
         {progress.kind === 'choose' ? <>
-          <p>CaseBee 將 Gmail 郵件和 LINE 官方帳號的訊息集中到工作區。你想先連接哪一個平台？</p>
+          <p>{workspacePreviewEnabled ? '這個工作區使用合成示範資料。你可以先了解 Gmail／LINE 如何連接，或直接開始工作區導覽。'
+            : 'CaseBee 將 Gmail 郵件和 LINE 官方帳號的訊息集中到工作區。你想先連接哪一個平台？'}</p>
           <div className="onboarding-platforms">
             <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'Gmail', index: 0})}>
               <strong>Gmail</strong><span>授權讀取郵件</span>
@@ -337,11 +353,11 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
               <strong>LINE</strong><span>串接官方帳號</span>
             </button>
           </div>
-        </> : <p>{step?.description}</p>}
+        </> : <p>{previewPlatform && progress.kind === 'platform' ? previewPlatformDescriptions[previewPlatform][progress.index] : step?.description}</p>}
         {showExample && step?.example ? <div className="onboarding-example"><strong>教學示意</strong><p>{step.example}</p></div> : null}
         {platform ? <div className="onboarding-inline-actions">
-          {step?.source ? <a href={step.source.url} target="_blank" rel="noreferrer">{step.source.label} ↗</a> : null}
-          {step?.action ? <Button variant="secondary" type="button" onClick={() => {
+          {step?.source && !workspacePreviewEnabled ? <a href={step.source.url} target="_blank" rel="noreferrer">{step.source.label} ↗</a> : null}
+          {step?.action && !workspacePreviewEnabled ? <Button variant="secondary" type="button" onClick={() => {
             dialog.current?.close();
             setPaused(true);
           }}>操作平台設定</Button> : null}

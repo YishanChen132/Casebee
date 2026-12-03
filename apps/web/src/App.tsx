@@ -8,7 +8,7 @@ import {DashboardPage} from './pages/DashboardPage';
 import {KanbanPage} from './pages/KanbanPage';
 import {MessagesPage} from './pages/MessagesPage';
 import {SettingsPage, type SettingsSection} from './pages/SettingsPage';
-import {authExpiredEvent, authRequired, getAuthUser, initializeCsrf, isDemoMode, logout, privateDataAccessEnabled, type AuthUser} from './services/api';
+import {authExpiredEvent, authRequired, closeWorkspacePreview, getAuthUser, initializeCsrf, isDemoMode, logout, openWorkspacePreview, privateDataAccessEnabled, workspacePreviewEnabled, type AuthUser} from './services/api';
 
 export interface NavigationTarget {
   messageId?: string;
@@ -68,6 +68,7 @@ export function App() {
         }
         const csrfReady = await initializeCsrf();
         if (!active) return;
+        if (csrfReady && workspacePreviewEnabled) openWorkspacePreview();
         setAuth(csrfReady ? {status: 'ready', user: nextUser} : {status: 'anonymous', notice: expiredNotice});
       } catch {
         if (active) setAuth({status: 'unavailable', notice: nextUser
@@ -82,7 +83,9 @@ export function App() {
   useEffect(() => {
     if (!authRequired) return;
     const handleAuthExpired = () => {
+      closeWorkspacePreview();
       setLogoutError('');
+      setGuideReplay(null);
       setActivePage('dashboard');
       setNavigationTarget({});
       setAuth({status: 'anonymous', notice: expiredNotice});
@@ -91,13 +94,57 @@ export function App() {
     return () => window.removeEventListener(authExpiredEvent, handleAuthExpired);
   }, []);
 
+  useEffect(() => {
+    if (!workspacePreviewEnabled || !user) return;
+    const sessionUser = user;
+    let active = true;
+    let pending = false;
+    const expire = () => window.dispatchEvent(new Event(authExpiredEvent));
+    const expiresAt = Date.parse(sessionUser.expiresAt ?? '');
+    const timer = Number.isFinite(expiresAt) ? window.setTimeout(expire, Math.max(0, expiresAt - Date.now())) : undefined;
+    async function verifySession() {
+      if (pending || document.visibilityState !== 'visible' || logoutInProgress.current) return;
+      pending = true;
+      try {
+        const current = await getAuthUser();
+        if (!active || logoutInProgress.current) return;
+        if (!current) expire();
+        else if (current.id !== sessionUser.id || current.workspaceId !== sessionUser.workspaceId || current.expiresAt !== sessionUser.expiresAt) {
+          closeWorkspacePreview();
+          setGuideReplay(null);
+          setActivePage('dashboard');
+          setNavigationTarget({});
+          setAuth({status: 'loading'});
+          setAuthAttempt((attempt) => attempt + 1);
+        }
+      } catch {
+        if (!active || logoutInProgress.current) return;
+        closeWorkspacePreview();
+        setAuth({status: 'unavailable', notice: '無法確認登入狀態，請確認網路連線後再試。'});
+      } finally {
+        pending = false;
+      }
+    }
+    void verifySession();
+    document.addEventListener('visibilitychange', verifySession);
+    window.addEventListener('focus', verifySession);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', verifySession);
+      window.removeEventListener('focus', verifySession);
+    };
+  }, [user, activePage]);
+
   const handleNavigate: NavigateToPage = (page, target = {}) => {
     setActivePage(page);
     setNavigationTarget(target);
   };
 
   const finishLogout = () => {
+    closeWorkspacePreview();
     setLogoutError('');
+    setGuideReplay(null);
     setActivePage('dashboard');
     setNavigationTarget({});
     setAuth({status: 'anonymous'});
@@ -122,6 +169,7 @@ export function App() {
           setAuthAttempt((current) => current + 1);
         }
       } catch {
+        closeWorkspacePreview();
         setLogoutError(logoutFailedNotice);
         setAuth({status: 'unavailable', notice: '無法確認登出結果，請重新確認登入狀態。'});
       }
@@ -139,7 +187,7 @@ export function App() {
         setAuthAttempt((current) => current + 1);
       } : undefined} />;
   }
-  if (user && !privateDataAccessEnabled) {
+  if (user && !privateDataAccessEnabled && !workspacePreviewEnabled) {
     return <AuthLayout>
       <h1 id="login-title">私人工作區已建立</h1>
       <p className="auth-card__description">嗨，{user.displayName}。工作區的資料存取尚未啟用。</p>

@@ -43,7 +43,7 @@
 
 ```sh
 # Build
-npm ci --include=dev && VITE_API_BASE_URL='' VITE_DATA_ACCESS_ENABLED=false npm run build
+npm ci --include=dev && VITE_API_BASE_URL='' VITE_DATA_ACCESS_ENABLED=false VITE_WORKSPACE_PREVIEW_ENABLED=true npm run build
 # Start
 npm run start --workspace @casebee/api
 ```
@@ -58,12 +58,13 @@ npm run start --workspace @casebee/api
 | `CASEBEE_GOOGLE_ALLOWED_EMAILS` | 兩個確切 email，以逗號分隔 |
 | `DATABASE_URL` | API 角色的 Neon 直連 URL，`sslmode=verify-full` |
 | `CASEBEE_DATA_ACCESS_ENABLED`, `CASEBEE_LINE_ENABLED`, `GMAIL_AUTO_POLL_ENABLED`, `LINE_WORKER_ENABLED` | `false` |
+| `VITE_WORKSPACE_PREVIEW_ENABLED` | Build Command 設為 `true`。通過真實 Session 與 CSRF 驗證後，可瀏覽合成工作區。資料只存在瀏覽器記憶體，重新整理、登出或換帳號時重建。 |
 | `AI_PROVIDER` | `rule` |
 | `API_PORT`, `CASEBEE_TEST_MODE`、Gmail／LINE 與加密金鑰 | 留空或保留未設定，`PORT` 由 Render 提供 |
 
 核准後部署已審查版本。確認 HTTP 導 HTTPS、Cookie 的 Secure／HttpOnly／SameSite=Lax、同源 CORS、缺 CSRF 的登出回 403。A／B 分別登入建立不同 Workspace，重登沿用原本的 Workspace，登出 A 後 B 仍可用。用第三個帳號驗證拒絕登入，確認私人資料與整合 API 回 503。等兩個服務閒置後重測冷啟動與 Session；若 Google 回呼未在有效期內返回，從首頁重新開始。Google Console 接受實際網域、Render 到 Neon 的 TLS、冷啟動與真實帳號是這輪部署後的驗收項目。
 
-目前可準備 **正式主機上的 Google 登入驗收**。首版設定關閉 Workspace 私人資料 API、Gmail／LINE 與排程。實際建置資源、執行正式 Migration、開放私人資料，分別等待擁有者核准。
+首次登入後確認教學會自動開啟。完成或跳過後可瀏覽合成示範工作區，工作區操作只更新此分頁記憶體。確認瀏覽過程只有 Session 相關 API 請求，私人資料、Gmail／LINE、Webhook 與排程維持關閉。
 
 ## 建議架構與費用
 

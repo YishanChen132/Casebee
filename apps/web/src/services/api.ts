@@ -5,7 +5,36 @@ const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.PROD ? 
 export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 export const authRequired = import.meta.env.VITE_AUTH_REQUIRED === 'true';
 export const privateDataAccessEnabled = import.meta.env.VITE_DATA_ACCESS_ENABLED === 'true';
+export const workspacePreviewEnabled = import.meta.env.VITE_WORKSPACE_PREVIEW_ENABLED === 'true';
+export const usesSyntheticWorkspace = isDemoMode || workspacePreviewEnabled;
 export const authExpiredEvent = 'casebee:auth-expired';
+
+let previewSession: symbol | null = null;
+let resetPreviewData: (() => void) | undefined;
+
+export function openWorkspacePreview() {
+  closeWorkspacePreview();
+  previewSession = Symbol();
+}
+
+export function closeWorkspacePreview() {
+  previewSession = null;
+  resetPreviewData?.();
+  resetPreviewData = undefined;
+}
+
+async function syntheticRequest<T>(request: (fixtures: typeof import('./demoApi')) => T): Promise<T> {
+  const session = previewSession;
+  const fixtures = await import('./demoApi');
+  if (workspacePreviewEnabled) {
+    if (!session || session !== previewSession) throw new Error('Workspace preview session is closed');
+    if (!resetPreviewData) {
+      fixtures.resetDemoState();
+      resetPreviewData = fixtures.resetDemoState;
+    }
+  }
+  return request(fixtures);
+}
 
 export interface AuthUser {
   id: string;
@@ -76,7 +105,7 @@ function notifyAuthExpired(response: Response) {
 // Linking credentials are scoped to these requests, never to the existing API client.
 async function linkingRequest<T>(token: string | undefined, path: string, body?: unknown): Promise<T> {
   if (!isDemoMode && !authRequired && !token?.trim()) throw new Error('An operator token is required.');
-  if (isDemoMode) return (await import('./demoApi')).demoLinkingRequest<T>(path, body);
+  if (usesSyntheticWorkspace) return syntheticRequest((fixtures) => fixtures.demoLinkingRequest<T>(path, body));
   const response = await fetch(`${apiBaseUrl}/api/linking${path}`, {
     method: body === undefined ? 'GET' : 'POST',
      headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), ...requestHeaders(body)},
@@ -118,7 +147,7 @@ interface ApiResponse<T> {
 }
 
 async function request<T>(path: string): Promise<T> {
-  if (isDemoMode) return (await import('./demoApi')).demoRequest<T>(path);
+  if (usesSyntheticWorkspace) return syntheticRequest((fixtures) => fixtures.demoRequest<T>(path));
   const response = await fetch(`${apiBaseUrl}${path}`, {credentials: 'include', cache: 'no-store'});
 
   notifyAuthExpired(response);
@@ -131,7 +160,7 @@ async function request<T>(path: string): Promise<T> {
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
-  if (isDemoMode) return (await import('./demoApi')).demoPost<T>(path, body);
+  if (usesSyntheticWorkspace) return syntheticRequest((fixtures) => fixtures.demoPost<T>(path, body));
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'POST',
     headers: requestHeaders(body),
@@ -149,7 +178,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 async function patch<T>(path: string, body: unknown): Promise<T> {
-  if (isDemoMode) return (await import('./demoApi')).demoPatch<T>(path, body);
+  if (usesSyntheticWorkspace) return syntheticRequest((fixtures) => fixtures.demoPatch<T>(path, body));
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'PATCH',
     headers: requestHeaders(body),

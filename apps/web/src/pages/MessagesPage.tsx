@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import type {AiReviewDetail, AiReviewItem, CaseDetail, CaseRecord, Deliverable, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
-import {excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, isDemoMode, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
+import {excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
@@ -662,7 +662,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
           <h1>訊息整合</h1>
           <p>把跨平台訊息集中成可判讀、可建案、可回覆的工作台。</p>
         </div>
-          <span className="status-pill">{isDemoMode ? '合成資料 Demo' : 'Gmail 已就緒'}</span>
+          <span className="status-pill">{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '合成示範資料' : '合成資料 Demo') : 'Gmail 已就緒'}</span>
       </header>
 
       <section className="gmail-assistant-panel gmail-assistant-panel--compact" aria-label="Gmail 輔助操作">
@@ -670,7 +670,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
            <span>Gmail</span>
            <div>
              <h2>同步狀態</h2>
-            <p>{isDemoMode ? '公開 Demo 使用預先生成的 Gmail／LINE 情境，不連線外部服務。' : gmailAssistantStatus}</p>
+            <p>{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '此處的 Gmail／LINE 訊息為合成情境，外部平台同步已停用。' : '公開 Demo 使用預先生成的 Gmail／LINE 情境，不連線外部服務。') : gmailAssistantStatus}</p>
           </div>
         </div>
         <div className="gmail-assistant-panel__metrics">
@@ -678,8 +678,8 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
           <div><strong>{messages.filter((message) => message.platform === 'Gmail' && message.caseId).length}</strong><span>已建案</span></div>
         </div>
         <div className="gmail-assistant-panel__actions">
-          {!isDemoMode && !gmailConnected ? <Button type="button" onClick={handleGmailConnect} disabled={!gmailConfigured}>連接 Gmail</Button> : null}
-          {!isDemoMode ? <Button type="button" onClick={handleGmailSync} disabled={isSyncingGmail || !gmailConnected}>{isSyncingGmail ? '同步中...' : '同步並分類 Gmail'}</Button> : <span className="status-pill">外部同步已停用</span>}
+          {!usesSyntheticWorkspace && !gmailConnected ? <Button type="button" onClick={handleGmailConnect} disabled={!gmailConfigured}>連接 Gmail</Button> : null}
+          {!usesSyntheticWorkspace ? <Button type="button" onClick={handleGmailSync} disabled={isSyncingGmail || !gmailConnected}>{isSyncingGmail ? '同步中...' : '同步並分類 Gmail'}</Button> : <span className="status-pill">外部同步已停用</span>}
           <Button type="button" variant="secondary" size="small" onClick={() => setActiveFilter('Gmail')}>只看 Gmail</Button>
           <Button type="button" variant="secondary" size="small" onClick={() => onNavigate('settings')}>查看同步設定</Button>
         </div>

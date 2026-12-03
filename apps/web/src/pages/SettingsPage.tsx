@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {RagExample, RuleScheduleStatus} from '@casebee/shared';
-import {getMessageExclusionRules, getRagExamples, getRuleStatus, isDemoMode, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
+import {getMessageExclusionRules, getRagExamples, getRuleStatus, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type MessageExclusionRule} from '../services/api';
 import {SettingsReferenceCases} from './SettingsReferenceCases';
 import {SettingsPlatformConnections} from './SettingsPlatformConnections';
 import {Button} from '../components/ui/Button';
@@ -77,7 +77,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
       <header className="page-header">
         <div>
           <h1>設定</h1>
-          <p>{isDemoMode ? '公開 Demo：外部整合與持久化設定均已停用。' : '平台授權、AI Key、提醒規則與部署環境設定。'}</p>
+          <p>{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '合成示範：外部整合與持久化設定均已停用。' : '公開 Demo：外部整合與持久化設定均已停用。') : '平台授權、AI Key、提醒規則與部署環境設定。'}</p>
         </div>
       </header>
 
@@ -90,7 +90,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
         <article className="page-card system-health-card">
           <h2>系統健康總覽</h2>
           <div className="health-grid">
-            <div><span>提醒規則</span><strong>{isDemoMode ? '使用預先生成' : ruleStatus ? `${ruleStatus.mode} / ${ruleStatus.thresholdHours}h` : '讀取中'}</strong></div>
+            <div><span>提醒規則</span><strong>{usesSyntheticWorkspace ? '使用預先生成' : ruleStatus ? `${ruleStatus.mode} / ${ruleStatus.thresholdHours}h` : '讀取中'}</strong></div>
             <div><span>RAG 案例</span><strong>{ragExamples.filter((item) => item.isActive).length} 啟用</strong></div>
           </div>
         </article>
@@ -109,7 +109,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
             </div>
           </div>
           <div className="integration-actions integration-actions--left">
-            {!isDemoMode ? <button type="button" onClick={handleRunRules}>執行規則檢查</button> : <span className="status-pill">使用預先生成提醒</span>}
+            {!usesSyntheticWorkspace ? <button type="button" onClick={handleRunRules}>執行規則檢查</button> : <span className="status-pill">使用預先生成提醒</span>}
           </div>
         </article>
         <article className="page-card knowledge-card settings-section settings-section--exclusions">
@@ -123,7 +123,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide}: {
                 <span>{rule.platform}・{rule.matchType}・{rule.isActive ? '啟用' : '停用'}</span>
                 <small>原因：{displayText(rule.reason, '未記錄原因')}</small>
                 <small>來源訊息：{rule.sourceMessageId ?? '未記錄'}・更新 {new Date(rule.updatedAt).toLocaleString('zh-TW')}</small>
-                {!isDemoMode ? <button type="button" onClick={() => void handleToggleExclusionRule(rule.id, !rule.isActive)}>{rule.isActive ? '停用規則' : '重新啟用'}</button> : null}
+                {!usesSyntheticWorkspace ? <button type="button" onClick={() => void handleToggleExclusionRule(rule.id, !rule.isActive)}>{rule.isActive ? '停用規則' : '重新啟用'}</button> : null}
               </article>
             )) : <p>目前沒有寄件者排除規則。</p>}
           </div>

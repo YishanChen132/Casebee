@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import type {LineIntegrationStatus} from '@casebee/shared';
 import {Button} from '../components/ui/Button';
-import {connectLine, getGmailAuthUrl, getGmailStatus, getLineStatus, isDemoMode, pollGmail} from '../services/api';
+import {connectLine, getGmailAuthUrl, getGmailStatus, getLineStatus, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail} from '../services/api';
 
 type GmailStatus = Awaited<ReturnType<typeof getGmailStatus>>;
 type Status = 'loading' | 'unconfigured' | 'pending' | 'connecting' | 'connected' | 'error';
@@ -76,7 +76,7 @@ export function SettingsPlatformConnections() {
   }, []);
 
   useEffect(() => {
-    if (isDemoMode) return;
+    if (usesSyntheticWorkspace) return;
     void refreshConnections();
     const checkAfterAuthorization = () => {
       const popup = gmailAuthWindow.current;
@@ -180,15 +180,16 @@ export function SettingsPlatformConnections() {
   return <article className="page-card integration-card settings-section settings-section--platform">
     <header className="platform-section__header">
       <h2>平台串接</h2>
-      {!isDemoMode ? <Button variant="secondary" type="button" data-onboarding-target="refresh-connection" onClick={() => void refreshConnections()} disabled={checking}>
+      {!usesSyntheticWorkspace ? <Button variant="secondary" type="button" data-onboarding-target="refresh-connection" onClick={() => void refreshConnections()} disabled={checking}>
         {checking ? '正在檢查連線…' : '重新檢查連線'}
       </Button> : null}
     </header>
-    {isDemoMode ? <div className="settings-demo-integrations">
-      <div className="settings-demo-integrations__row"><strong>Gmail</strong><span>外部同步已停用</span></div>
-      <div className="settings-demo-integrations__row"><strong>LINE</strong><span>外部收訊已停用</span></div>
+    {usesSyntheticWorkspace ? <div className="settings-demo-integrations">
+      <div className="settings-demo-integrations__row" data-onboarding-target="gmail-status"><strong>Gmail</strong><span>外部同步已停用</span></div>
+      <div className="settings-demo-integrations__row" data-onboarding-target="line-status"><strong>LINE</strong><span>外部收訊已停用</span></div>
       <div className="settings-demo-integrations__row"><strong>AI 與資料儲存</strong><span>使用預先生成的合成資料</span></div>
-      <p>公開 Demo 不連接外部平台、不修改正式設定，也不提供 OAuth、密鑰或環境管理操作。</p>
+      <p>{workspacePreviewEnabled ? '已使用 Google 登入。Gmail 郵件授權與 LINE 收訊在登入體驗期間停用。'
+        : '公開 Demo 不連接外部平台、不修改正式設定，也不提供 OAuth、密鑰或環境管理操作。'}</p>
     </div> : <div className="platform-cards">
       <PlatformCard name="Gmail" status={gmailOperation === 'authorizing' || (gmailAwaitingConsent && gmailStatus === 'pending')
         ? 'connecting' : gmailStatus} description={gmailDescription}>

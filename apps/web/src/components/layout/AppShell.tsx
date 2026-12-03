@@ -1,6 +1,6 @@
 import type {ReactNode} from 'react';
 import casebeeLogo from '../../assets/casebee.png';
-import {isDemoMode} from '../../services/api';
+import {isDemoMode, workspacePreviewEnabled} from '../../services/api';
 import type {AuthUser} from '../../services/api';
 import {Button} from '../ui/Button';
 
@@ -65,7 +65,8 @@ export function AppShell({activePage, children, onNavigate, user, onLogout, logo
               {platformConnections.map((item) => (
                 <div key={item.label} className="app-shell__platform-row">
                   <span>{item.label}</span>
-                  {activePage !== 'settings' || item.label === 'Instagram' ? <span className="app-shell__platform-status">{item.status}</span> : null}
+                  {activePage !== 'settings' || item.label === 'Instagram' ?
+                    <span className="app-shell__platform-status">{workspacePreviewEnabled && item.label !== 'Instagram' ? '停用' : item.status}</span> : null}
                 </div>
               ))}
             </div>
@@ -73,6 +74,9 @@ export function AppShell({activePage, children, onNavigate, user, onLogout, logo
         </aside>
 
         <main className="app-shell__main">
+          {workspacePreviewEnabled ? <div className="demo-banner" role="status">
+            登入體驗 · 合成示範資料。畫面中的 Gmail／LINE 訊息為示意，平台連線已停用。操作只保留在此分頁，請勿輸入私人資料。
+          </div> : null}
           {isDemoMode ? <div className="demo-banner" role="status">公開互動式 Demo｜合成資料，只保留目前分頁狀態；不連線正式 API、資料庫或外部服務。</div> : null}
           {children}
         </main>

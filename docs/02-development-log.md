@@ -1,5 +1,10 @@
 # Development Log
 
+## Authenticated Workspace Preview
+
+- Added a production build option that opens the existing onboarding and workspace after Session and CSRF checks, with labeled sample data and disabled platform actions.
+- Sample state is recreated for each browser login and stays in memory. Session expiry, account changes and logout remove access to the experience.
+
 ## 2026-12-03 - Google Sign-in Release Candidate
 
 - Documented the Git review scope for the first hosted sign-in release. The production browser bundle excludes the Demo data module, and the packaged acceptance checks test paths and static assets for local-only content.

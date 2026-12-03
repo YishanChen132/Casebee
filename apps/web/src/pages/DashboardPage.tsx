@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import type {CaseRecord, MessageEvent} from '@casebee/shared';
-import {getCases, getMessages, isDemoMode} from '../services/api';
+import {getCases, getMessages, usesSyntheticWorkspace, workspacePreviewEnabled} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText, truncateDisplayText} from '../utils/displayText';
 
@@ -45,7 +45,7 @@ export function DashboardPage({onNavigate}: DashboardPageProps) {
           <h1>工作概況</h1>
           <p>今天該先處理什麼：新訊息、缺資料案件、客戶風險與進行中工作。</p>
         </div>
-        <span className="status-pill">{isDemoMode ? '合成資料 Demo' : '資料同步正常'}</span>
+        <span className="status-pill">{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '合成示範資料' : '合成資料 Demo') : '資料同步正常'}</span>
       </header>
 
       {error ? <section className="page-card page-card--danger">{error}</section> : null}

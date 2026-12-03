@@ -1,6 +1,8 @@
 import type {CaseStatus, Platform, ReplyStatus} from '@casebee/shared';
 import {demoExcludeMessage, demoGetCaseDetail, demoGetCaseReview, demoGetCases, demoGetCustomerDetail, demoGetCustomers, demoGetExclusionRules, demoGetGmailStatus, demoGetLineStatus, demoGetMessages, demoGetRagExamples, demoGetReplyHistory, demoGetRuleStatus, demoGetSkipped, demoImportMessage, demoLink, demoMarkCaseNonCase, demoReanalyze, demoResolveAlert, demoResolveReview, demoRestoreCase, demoRestoreMessage, demoUpdateCase, demoUpdateCaseStatus, demoUpdateReplyStatus} from './demoStore';
 
+export {resetDemoState} from './demoStore';
+
 export function demoRequest<T>(path: string): T {
   const [rawPath, query] = path.split('?');
   if (rawPath === '/api/cases') return demoGetCases() as T;
