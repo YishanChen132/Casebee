@@ -150,14 +150,23 @@ function workspaceDatabaseError(error: unknown) {
 
 let workspaceSecurityCheck: Promise<string | null> | null = null;
 function workspaceSecurityFailure() {
-  return workspaceSecurityCheck ??= pool.query<{workspace_role_safe: boolean | null; rls_count: number}>(`
+  return workspaceSecurityCheck ??= pool.query<{role_status: string | null; rls_count: number}>(`
     SELECT
-      (SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname = current_user) AS workspace_role_safe,
-      (SELECT COUNT(*)::int FROM pg_class
-       WHERE relnamespace = to_regnamespace('public') AND relname::text = ANY($1::text[])
+      (SELECT CASE
+         WHEN role.rolsuper IS TRUE THEN 'superuser'
+         WHEN role.rolbypassrls IS TRUE THEN 'bypassrls'
+         WHEN role.rolsuper IS FALSE AND role.rolbypassrls IS FALSE THEN 'safe'
+         ELSE 'invalid'
+       END FROM pg_catalog.pg_roles AS role
+       WHERE role.oid = pg_catalog.to_regrole(pg_catalog.quote_ident(current_user))::pg_catalog.oid) AS role_status,
+      (SELECT COUNT(*)::int FROM pg_catalog.pg_class
+       WHERE relnamespace = pg_catalog.to_regnamespace('public') AND relname::text = ANY($1::text[])
          AND relkind IN ('r', 'p') AND relrowsecurity AND relforcerowsecurity) AS rls_count
   `, [workspaceRlsTables]).then(({rows: [result]}) => {
-    if (result?.workspace_role_safe !== true) return 'Database application role is superuser, has BYPASSRLS, or could not be verified';
+    if (result?.role_status === 'superuser') return 'Effective database role is a superuser';
+    if (result?.role_status === 'bypassrls') return 'Effective database role has BYPASSRLS';
+    if (result?.role_status === null) return 'Effective database role was not found in pg_catalog.pg_roles';
+    if (result?.role_status !== 'safe') return 'Workspace database check returned an invalid role status';
     if (!Number.isInteger(result.rls_count)) return 'Workspace database check returned an invalid RLS count';
     if (result.rls_count !== workspaceRlsTables.length) {
       return 'Workspace RLS is enabled and forced on ' + result.rls_count + '/' + workspaceRlsTables.length + ' required tables in the configured database';
