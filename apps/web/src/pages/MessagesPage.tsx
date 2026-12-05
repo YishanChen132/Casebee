@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import type {AiReviewDetail, AiReviewItem, CaseDetail, CaseRecord, Deliverable, GmailSkippedMessage, MessageEvent, MessageReplyStatusHistoryItem, Platform, ReplyStatus} from '@casebee/shared';
-import {excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, importMessage, importSkippedGmailMessage, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
+import {excludeMessage, excludeSenderForMessage, getCaseDetail, getGmailAuthUrl, getGmailStatus, getMessageReplyStatusHistory, getMessageReview, getMessages, getSkippedGmailMessages, gmailWorkspaceEnabled, importMessage, importSkippedGmailMessage, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail, reanalyzeMessage, resolveReview, restoreCase, restoreMessage, updateMessageReplyStatus, type ImportPipelineResult} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from '../components/CrossPlatformLinkPanel';
@@ -181,6 +181,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
   const [gmailAssistantStatus, setGmailAssistantStatus] = useState('Gmail 尚未同步。');
   const [gmailConfigured, setGmailConfigured] = useState(false);
   const [gmailConnected, setGmailConnected] = useState(false);
+  const [gmailHasMore, setGmailHasMore] = useState(false);
   const [isSyncingGmail, setIsSyncingGmail] = useState(false);
   const [excludeReason, setExcludeReason] = useState(exclusionReasons[0]);
   const [excludeStatus, setExcludeStatus] = useState('');
@@ -234,6 +235,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
       .then((status) => {
         setGmailConfigured(status.configured);
         setGmailConnected(status.connected);
+        setGmailHasMore(status.hasMore === true);
         const autoPollText = status.autoPollEnabled ? `，自動同步每 ${status.autoPollIntervalSeconds} 秒` : '，自動同步關閉';
         setGmailAssistantStatus(status.connected ? `Gmail 已連接：${status.accountEmail ?? 'unknown'}${status.lastSyncedAt ? `，上次同步 ${new Date(status.lastSyncedAt).toLocaleString('zh-TW')}` : ''}${autoPollText}` : 'Gmail 尚未連接，請到 Settings 完成授權。');
       })
@@ -285,7 +287,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
   const visibleSimilarCases = lastResult?.similarCases ?? selectedCaseDetail?.similarCases ?? [];
   const canShowAiWorkspace = Boolean(selectedMessage?.caseId || visibleExtraction || reviewDetail?.items.some((item) => item.status === 'pending' && !item.isStale));
   const canManageCase = Boolean(selectedMessage?.caseId || visibleCase);
-  const canShowMessageLinking = Boolean(selectedMessage);
+  const canShowMessageLinking = !gmailWorkspaceEnabled && Boolean(selectedMessage);
   const messageNextStep = buildMessageNextStep({
     hasCase: Boolean(visibleCase),
     missingFields: visibleExtraction?.missingFields ?? [],
@@ -369,12 +371,13 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
     };
   }, [selectedMessage?.id]);
 
-  const handleGmailSync = async () => {
+  const handleGmailSync = async (continuePrevious = false) => {
     setIsSyncingGmail(true);
     setGmailAssistantStatus('正在同步 Gmail 並套用分類篩選...');
 
     try {
-      const result = await pollGmail();
+      const result = await pollGmail(continuePrevious);
+      setGmailHasMore(result.hasMore === true);
       const skippedSummary = result.skipped.reduce<Record<string, number>>((summary, item) => {
         summary[item.category] = (summary[item.category] ?? 0) + 1;
         return summary;
@@ -662,7 +665,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
           <h1>訊息整合</h1>
           <p>把跨平台訊息集中成可判讀、可建案、可回覆的工作台。</p>
         </div>
-          <span className="status-pill">{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '合成示範資料' : '合成資料 Demo') : 'Gmail 已就緒'}</span>
+          <span className="status-pill">{usesSyntheticWorkspace ? (workspacePreviewEnabled ? '合成示範資料' : '合成資料 Demo') : gmailWorkspaceEnabled ? (gmailConnected ? 'Gmail 已連接' : 'Gmail 尚未連接') : 'Gmail 已就緒'}</span>
       </header>
 
       <section className="gmail-assistant-panel gmail-assistant-panel--compact" aria-label="Gmail 輔助操作">
@@ -679,7 +682,8 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
         </div>
         <div className="gmail-assistant-panel__actions">
           {!usesSyntheticWorkspace && !gmailConnected ? <Button type="button" onClick={handleGmailConnect} disabled={!gmailConfigured}>連接 Gmail</Button> : null}
-          {!usesSyntheticWorkspace ? <Button type="button" onClick={handleGmailSync} disabled={isSyncingGmail || !gmailConnected}>{isSyncingGmail ? '同步中...' : '同步並分類 Gmail'}</Button> : <span className="status-pill">外部同步已停用</span>}
+          {!usesSyntheticWorkspace ? <Button type="button" onClick={() => void handleGmailSync()} disabled={isSyncingGmail || !gmailConnected}>{isSyncingGmail ? '同步中...' : '同步並分類 Gmail'}</Button> : <span className="status-pill">外部同步已停用</span>}
+          {gmailConnected && gmailHasMore ? <Button type="button" variant="secondary" onClick={() => void handleGmailSync(true)} disabled={isSyncingGmail}>同步下一批</Button> : null}
           <Button type="button" variant="secondary" size="small" onClick={() => setActiveFilter('Gmail')}>只看 Gmail</Button>
           <Button type="button" variant="secondary" size="small" onClick={() => onNavigate('settings')}>查看同步設定</Button>
         </div>
@@ -727,13 +731,13 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button type="button" variant="secondary" size="small">收件匣管理</Button></DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => setIsManualImportOpen(true)}>手動匯入</DropdownMenuItem>
+              {!gmailWorkspaceEnabled ? <DropdownMenuItem onSelect={() => setIsManualImportOpen(true)}>手動匯入</DropdownMenuItem> : null}
               <DropdownMenuItem onSelect={() => setIsNonCaseOpen(true)}>非商業信件 {manuallyClassifiedNonCaseMessages.length + skippedGmailMessages.length}</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setIsOtherExcludedOpen(true)}>其他已排除郵件 {otherExcludedMessages.length}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <details className="message-action-box" open={isManualImportOpen} onToggle={(event) => setIsManualImportOpen((event.currentTarget as HTMLDetailsElement).open)}>
+          {!gmailWorkspaceEnabled ? <details className="message-action-box" open={isManualImportOpen} onToggle={(event) => setIsManualImportOpen((event.currentTarget as HTMLDetailsElement).open)}>
             <summary>手動匯入</summary>
             <label>
               平台
@@ -756,7 +760,7 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
             </label>
             <Button type="button" onClick={handleImport}>匯入並自動建案</Button>
             {importStatus ? <p className="import-form__status">{importStatus}</p> : null}
-          </details>
+          </details> : null}
 
           <div className="message-list__scroll">
             {filteredMessages.map((message) => (

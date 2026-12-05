@@ -1,11 +1,11 @@
 import cors from 'cors';
-import express from 'express';
+import express, {type Request} from 'express';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
 import './config/env.js';
-import {assertWorkspaceSecurity, checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity} from './db/pool.js';
+import {assertGmailOAuthStateSecurity, assertWorkspaceSecurity, checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity, runWorkspaceTransaction} from './db/pool.js';
 import {resolveAlert} from './repositories/alertsRepository.js';
 import {findAllCases, findCaseById, findCaseDetailById, markCaseAsNonCase, restoreNonCaseCase, updateCaseFields} from './repositories/casesRepository.js';
 import {findCustomerDetailById, findCustomerSummaries} from './repositories/customersRepository.js';
@@ -15,7 +15,8 @@ import {findAllMessageExclusionRules, setMessageExclusionRuleActive} from './rep
 import {createRagExample, deactivateRagExample, findAllRagExamples} from './repositories/ragExamplesRepository.js';
 import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewItem, ReviewConflictError} from './repositories/aiReviewRepository.js';
 import {importDemoMessages} from './services/demoImportService.js';
-import {getGmailStatus, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages, prepareGmailAuth} from './services/gmailService.js';
+import {disconnectGmail, getGmailStatus, GmailOperationInProgress, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages, prepareGmailAuth, runGmailWorkspaceOperation} from './services/gmailService.js';
+import {gmailWorkspaceEnabled, isGmailWorkspaceRoute} from './services/gmailWorkspaceAccess.js';
 import {startGmailPollingScheduler} from './services/gmailPollingScheduler.js';
 import {importMessage} from './services/messageImportService.js';
 import {reanalyzeMessage} from './services/messageReanalysisService.js';
@@ -65,6 +66,14 @@ if (serveWeb) {
   if (!existsSync(webIndex)) throw new Error('The production web build is missing');
   app.disable('x-powered-by');
 }
+if (gmailWorkspaceEnabled && (!loginOnly || !serveWeb || process.env.CASEBEE_DATA_ACCESS_ENABLED === 'true' ||
+  process.env.GMAIL_AUTO_POLL_ENABLED !== 'false' || process.env.CASEBEE_LINE_ENABLED === 'true' ||
+  process.env.LINE_WORKER_ENABLED === 'true' || process.env.AI_PROVIDER !== 'rule' ||
+  !process.env.GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID === process.env.GOOGLE_OIDC_CLIENT_ID ||
+  !process.env.GOOGLE_CLIENT_SECRET || !process.env.CASEBEE_TOKEN_ENCRYPTION_KEY ||
+  process.env.GOOGLE_REDIRECT_URI !== `${process.env.CASEBEE_WEB_ORIGIN}/api/integrations/gmail/callback`)) {
+  throw new Error('Gmail Workspace requires Login-only security, rule extraction, separate Gmail OAuth, token encryption, and disabled background integrations');
+}
 const platforms: Platform[] = ['LINE', 'Gmail', 'Instagram', 'Manual'];
 const replyStatuses: ReplyStatus[] = ['pending_reply', 'replied', 'no_reply_needed'];
 
@@ -103,8 +112,8 @@ app.post('/api/webhooks/line', express.raw({type: 'application/json', limit: '1m
   }
 });
 app.use(express.json());
-app.use('/api/rules', (_request, response, next) => {
-  if (authRequired()) {
+app.use('/api/rules', (request, response, next) => {
+  if (authRequired() && !(gmailWorkspaceEnabled && request.method === 'GET' && request.path === '/status')) {
     response.status(503).json({error: {message: 'Workspace rule execution is not enabled yet'}});
     return;
   }
@@ -213,7 +222,7 @@ app.get('/api/health', async (_request, response) => {
 // Existing isolated acceptance runs keep their explicit test-mode compatibility until P0-2.
 app.use('/api', (request, response, next) => authRequired() ? requireSession(request, response, next) : next());
 app.use('/api', async (request, response, next) => {
-  if (authRequired() && !privateDataAccessEnabled()) {
+  if (authRequired() && (gmailWorkspaceEnabled ? !isGmailWorkspaceRoute(request.method, request.path) : !privateDataAccessEnabled())) {
     response.status(503).json({error: {message: 'Private workspace data access is not enabled yet'}});
     return;
   }
@@ -224,13 +233,15 @@ app.use('/api', async (request, response, next) => {
   next();
 });
 app.use('/api', (request, response, next) => {
-  if (authRequired() && request.auth) bindWorkspaceRequest(request.auth.workspaceId, response, next);
+  // Gmail writes commit before returning success to the browser.
+  const routeCommitsBeforeResponse = gmailWorkspaceEnabled && request.path.startsWith('/integrations/gmail/');
+  if (authRequired() && request.auth && !routeCommitsBeforeResponse) bindWorkspaceRequest(request.auth.workspaceId, response, next);
   else next();
 });
 app.use('/api', (request, response, next) => authRequired() ? requireCsrf(request, response, next) : next());
 app.use('/api/linking', (request, response, next) => crossPlatformLinkRoutes(request, response, next));
 app.use('/api/integrations', async (_request, response, next) => {
-  if (authRequired() && !(await hasPlatformSecurity())) {
+  if (authRequired() && !gmailWorkspaceEnabled && !(await hasPlatformSecurity())) {
     response.status(503).json({error: {message: 'Platform workspace security is not ready'}});
     return;
   }
@@ -546,6 +557,10 @@ app.post('/api/reviews/:id/resolve', async (request, response) => {
 
   try {
     const linkedContext = await linkedReviewContextId(request.params.id);
+    if (gmailWorkspaceEnabled && linkedContext) {
+      response.status(404).json({error: {message: 'Pending review item not found'}});
+      return;
+    }
     const result = linkedContext
       ? await resolveLinkedReview(authRequired() ? (request.auth ? sessionLinkingOperator({id: request.auth.id, workspaceId: request.auth.workspaceId}) : (() => {throw new LinkingError(401, 'Authentication required');})()) : authenticateLinkingOperator(request.header('authorization')), request.params.id, payload.action, payload.value, payload.expectedLinkVersion as number)
       : await resolveReviewItem(request.params.id, payload.action, payload.value, request.auth?.id ?? 'local-user');
@@ -641,47 +656,86 @@ app.patch('/api/rag/examples/:id/deactivate', async (request, response) => {
 });
 
 
-app.get('/api/integrations/gmail/status', async (_request, response) => {
+function gmailRead<T>(request: Request, work: () => Promise<T>) {
+  return gmailWorkspaceEnabled && request.auth ? runWorkspaceTransaction(request.auth.workspaceId, work) : work();
+}
+
+function gmailWrite<T>(request: Request, work: () => Promise<T>) {
+  return gmailWorkspaceEnabled && request.auth ? runGmailWorkspaceOperation(request.auth.workspaceId, work) : work();
+}
+
+app.get('/api/integrations/gmail/status', async (request, response) => {
   try {
-    response.json({data: await getGmailStatus()});
-  } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to load Gmail status'}});
+    response.setHeader('Cache-Control', 'no-store');
+    response.json({data: await gmailRead(request, getGmailStatus)});
+  } catch {
+    response.status(500).json({error: {message: 'Failed to load Gmail status'}});
   }
 });
 
-app.get('/api/integrations/gmail/auth', async (request, response) => {
+app.route('/api/integrations/gmail/auth').get(async (request, response) => gmailAuth(request, response))
+  .post(async (request, response) => gmailAuth(request, response));
+async function gmailAuth(request: Request, response: express.Response) {
   try {
     if (!request.auth) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
-    const result = await prepareGmailAuth({userId: request.auth.id, workspaceId: request.auth.workspaceId});
+    const {id: userId, workspaceId} = request.auth;
+    const result = await gmailWrite(request, () => prepareGmailAuth({userId, workspaceId}));
+    response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', result.state, {maxAge: 600, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', result.codeVerifier, {maxAge: 600, httpOnly: true, sameSite: 'Lax'})]);
     response.json({data: {url: result.url}});
   } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to create Gmail auth URL'}});
+    response.status(error instanceof GmailOperationInProgress ? 409 : 500).json({error: {message: 'Failed to create Gmail auth URL'}});
   }
-});
+}
 
 app.get('/api/integrations/gmail/callback', async (request, response) => {
   const code = typeof request.query.code === 'string' ? request.query.code : '';
   const state = typeof request.query.state === 'string' ? request.query.state : '';
   const cookies = parseCookies(request.header('cookie'));
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.type('text');
+  response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'})]);
   if (!request.auth || !code || !state || cookies.casebee_gmail_state !== state || !cookies.casebee_gmail_verifier) {
     response.status(400).send('Missing Gmail authorization code');
     return;
   }
 
   try {
-    const connection = await handleGmailCallback({code, state, codeVerifier: cookies.casebee_gmail_verifier, userId: request.auth.id, workspaceId: request.auth.workspaceId});
-    response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'})]);
-    response.send(`Gmail connected for ${connection.accountEmail ?? 'unknown account'}. You can close this page.`);
-  } catch (error) {
+    const {id: userId, workspaceId} = request.auth;
+    await gmailWrite(request, () => handleGmailCallback({code, state, codeVerifier: cookies.casebee_gmail_verifier, userId, workspaceId}));
+    response.send('Gmail 已連接。請關閉此頁並回到 CaseBee。');
+  } catch {
     response.status(400).send('Gmail authorization could not be verified.');
   }
 });
 
-app.post('/api/integrations/gmail/poll', async (_request, response) => {
+app.post('/api/integrations/gmail/disconnect', async (request, response) => {
+  if (!gmailWorkspaceEnabled || !request.auth) {
+    response.status(404).json({error: {message: 'Gmail Workspace is not enabled'}});
+    return;
+  }
   try {
-    response.json({data: await pollGmailMessages()});
+    const {workspaceId} = request.auth;
+    await gmailWrite(request, () => disconnectGmail(workspaceId));
+    response.json({data: {ok: true}});
   } catch (error) {
+    response.status(error instanceof GmailOperationInProgress ? 409 : 503).json({error: {message: 'Gmail disconnect unavailable'}});
+  }
+});
+
+app.post('/api/integrations/gmail/poll', async (request, response) => {
+  try {
+    const result = await gmailWrite(request, () => pollGmailMessages(undefined, request.body?.continue === true));
+    if (gmailWorkspaceEnabled) {
+      const {checkedCount, importedCount, skippedCount, emptyCount, failedCount, hasMore, skipped} = result;
+      response.json({data: {checkedCount, importedCount, skippedCount, emptyCount, failedCount, hasMore, skipped: skipped.map(({category}) => ({category}))}});
+    } else response.json({data: result});
+  } catch (error) {
+    if (gmailWorkspaceEnabled) {
+      response.status(error instanceof GmailOperationInProgress ? 409 : 503).json({error: {message: 'Gmail sync unavailable'}});
+      return;
+    }
     const message = error instanceof Error ? error.message : 'Failed to poll Gmail';
     const status = message.includes('not connected') || message.includes('not configured') ? 400 : 500;
     response.status(status).json({error: {message}});
@@ -691,22 +745,22 @@ app.post('/api/integrations/gmail/poll', async (_request, response) => {
 app.get('/api/integrations/gmail/skipped', async (request, response) => {
   const status = request.query.status === 'restored' || request.query.status === 'all' ? request.query.status : 'pending';
   try {
-    response.json({data: await findGmailSkippedMessages(status)});
+    response.json({data: await gmailRead(request, () => findGmailSkippedMessages(status))});
   } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to load skipped Gmail messages'}});
+    response.status(500).json({error: {message: !gmailWorkspaceEnabled && error instanceof Error ? error.message : 'Failed to load skipped Gmail messages'}});
   }
 });
 
 app.post('/api/integrations/gmail/skipped/:id/import', async (request, response) => {
   try {
-    const result = await importSkippedGmailMessage(request.params.id);
+    const result = await gmailWrite(request, () => importSkippedGmailMessage(request.params.id));
     if (!result) {
       response.status(404).json({error: {message: 'Skipped Gmail message not found'}});
       return;
     }
     response.json({data: result});
   } catch (error) {
-    response.status(500).json({error: {message: error instanceof Error ? error.message : 'Failed to import skipped Gmail message'}});
+    response.status(error instanceof GmailOperationInProgress ? 409 : 500).json({error: {message: gmailWorkspaceEnabled ? 'Failed to import skipped Gmail message' : error instanceof Error ? error.message : 'Failed to import skipped Gmail message'}});
   }
 });
 
@@ -717,6 +771,7 @@ if (serveWeb) {
 }
 
 if (loginOnly) await assertWorkspaceSecurity();
+if (gmailWorkspaceEnabled) await assertGmailOAuthStateSecurity();
 
 app.listen(port, () => {
   console.log(`Casebee API listening on http://localhost:${port}`);

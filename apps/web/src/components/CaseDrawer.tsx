@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CaseDetail, CaseRecord, CaseStatus, Deliverable} from '@casebee/shared';
-import {getCaseDetail, markCaseNonCase, resolveAlert, updateCase} from '../services/api';
+import {getCaseDetail, gmailWorkspaceEnabled, markCaseNonCase, resolveAlert, updateCase} from '../services/api';
 import type {NavigateToPage} from '../App';
 import {displayText} from '../utils/displayText';
 import {CrossPlatformLinkPanel} from './CrossPlatformLinkPanel';
@@ -170,7 +170,7 @@ export function CaseDrawer({caseId, initialCase, guidePreview = false, onClose, 
             <div className="detail-action-row detail-edit-actions"><Button type="button" onClick={() => void handleSave()} disabled={isSaving}>{isSaving ? '儲存中...' : '儲存案件資料'}</Button><Button type="button" variant="secondary" onClick={() => { resetEditFields(detail); setIsEditing(false); setSaveMessage(''); }}>取消</Button></div>{saveMessage ? <p role="status">{saveMessage}</p> : null}
           </section> : <div className="case-edit-entry"><Button type="button" variant="secondary" onClick={() => { setSaveMessage(''); setIsEditing(true); }}>編輯案件</Button></div>}
 
-          <details className="case-detail-disclosure case-detail-disclosure--linking"><summary>跨平台關聯與審核 <small>低頻操作，展開後管理連結</small></summary><CrossPlatformLinkPanel key={caseId} caseId={caseId} hideDemoTechnicalDetails onChanged={() => void refreshDetail()} /></details>
+          {!gmailWorkspaceEnabled ? <details className="case-detail-disclosure case-detail-disclosure--linking"><summary>跨平台關聯與審核 <small>低頻操作，展開後管理連結</small></summary><CrossPlatformLinkPanel key={caseId} caseId={caseId} hideDemoTechnicalDetails onChanged={() => void refreshDetail()} /></details> : null}
           <details className="case-detail-disclosure"><summary>訊息紀錄 <small>{detail.messages.length} 則</small></summary>{detail.messages.length > 0 ? detail.messages.map((message) => <article key={message.id} className="detail-card"><strong>{displayText(message.senderName, '未命名')}・{message.platform}</strong><p style={{whiteSpace: 'pre-line'}}>{displayText(message.text, '', {preserveLines: true})}</p><small>{new Date(message.timestamp).toLocaleString('zh-TW')}</small></article>) : <p>尚無訊息紀錄。</p>}</details>
           <details className="case-detail-disclosure"><summary>AI 擷取與建議回覆 <small>{detail.aiExtractions.length} 筆</small></summary>{detail.aiExtractions.length > 0 ? detail.aiExtractions.map((extraction, index) => <article key={`${extraction.intent}-${index}`} className="detail-card"><strong>{extraction.intent}</strong><p>交付項目：{formatDeliverables(extraction.deliverables)}</p><p style={{whiteSpace: 'pre-line'}}>{displayText(extraction.summary, '尚無摘要', {preserveLines: true})}</p><blockquote>{displayText(extraction.suggestedReply, '', {preserveLines: true})}</blockquote></article>) : <p>尚無 AI 擷取資料。</p>}</details>
           <SimilarCasesList items={detail.similarCases} />

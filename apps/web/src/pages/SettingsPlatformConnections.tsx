@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import type {LineIntegrationStatus} from '@casebee/shared';
 import {Button} from '../components/ui/Button';
-import {connectLine, getGmailAuthUrl, getGmailStatus, getLineStatus, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail} from '../services/api';
+import {connectLine, disconnectGmail, getGmailAuthUrl, getGmailStatus, getLineStatus, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail} from '../services/api';
 
 type GmailStatus = Awaited<ReturnType<typeof getGmailStatus>>;
 type Status = 'loading' | 'unconfigured' | 'pending' | 'connecting' | 'connected' | 'error';
@@ -43,7 +43,7 @@ export function SettingsPlatformConnections() {
   const [gmail, setGmail] = useState<GmailStatus | null>();
   const [line, setLine] = useState<LineIntegrationStatus | null>();
   const [checking, setChecking] = useState(false);
-  const [gmailOperation, setGmailOperation] = useState<'authorizing' | 'syncing' | null>(null);
+  const [gmailOperation, setGmailOperation] = useState<'authorizing' | 'syncing' | 'disconnecting' | null>(null);
   const [gmailAwaitingConsent, setGmailAwaitingConsent] = useState(false);
   const [gmailFeedback, setGmailFeedback] = useState<Feedback | null>(null);
   const [lineCredentials, setLineCredentials] = useState(emptyCredentials);
@@ -55,7 +55,7 @@ export function SettingsPlatformConnections() {
   const refreshConnections = useCallback(async () => {
     const sequence = ++checkSequence.current;
     setChecking(true);
-    const [gmailStatus, lineStatus] = await Promise.allSettled([getGmailStatus(), getLineStatus()]);
+    const [gmailStatus, lineStatus] = await Promise.allSettled([getGmailStatus(), gmailWorkspaceEnabled ? null : getLineStatus()]);
     if (sequence !== checkSequence.current) return;
     setGmail(gmailStatus.status === 'fulfilled' ? gmailStatus.value : null);
     setLine(lineStatus.status === 'fulfilled' ? lineStatus.value : null);
@@ -124,12 +124,12 @@ export function SettingsPlatformConnections() {
     }
   }
 
-  async function syncGmail() {
+  async function syncGmail(continuePrevious = false) {
     if (gmailOperation || !gmail?.configured || !gmail.connected) return;
     setGmailOperation('syncing');
     setGmailFeedback(null);
     try {
-      const {checkedCount, importedCount, skippedCount, emptyCount, failedCount, skipped} = await pollGmail();
+      const {checkedCount, importedCount, skippedCount, emptyCount, failedCount, skipped} = await pollGmail(continuePrevious);
       const categories = new Map<string, number>();
       for (const item of skipped) categories.set(item.category, (categories.get(item.category) ?? 0) + 1);
       const summary = Array.from(categories, ([category, count]) => `${category} ${count}`).join('、');
@@ -143,6 +143,23 @@ export function SettingsPlatformConnections() {
   }
 
   const lineReady = Object.values(lineCredentials).every((value) => value.trim());
+  async function disconnectGmailAccount() {
+    if (gmailOperation) return;
+    setGmailOperation('disconnecting');
+    setGmailFeedback(null);
+    try {
+      await disconnectGmail();
+      gmailAuthWindow.current?.close();
+      gmailAuthWindow.current = null;
+      setGmailAwaitingConsent(false);
+      setGmailFeedback({message: '已解除 CaseBee 的 Gmail 連線。已同步的訊息與案件會保留。'});
+    } catch {
+      setGmailFeedback({message: '目前無法解除 Gmail 連線，請稍後重試。', error: true});
+    } finally {
+      await refreshConnections();
+      setGmailOperation(null);
+    }
+  }
   async function verifyLine(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!lineReady || lineBusy) return;
@@ -203,14 +220,19 @@ export function SettingsPlatformConnections() {
             disabled={!gmail.configured || Boolean(gmailOperation)} onClick={() => void syncGmail()}>
             {gmailOperation === 'syncing' ? '同步中…' : '同步 Gmail'}
           </Button> : null}
+          {gmail?.connected && gmail.hasMore ? <Button variant="secondary" type="button"
+            disabled={!gmail.configured || Boolean(gmailOperation)} onClick={() => void syncGmail(true)}>同步下一批</Button> : null}
           <Button variant={gmailStatus === 'connected' ? 'secondary' : 'primary'} type="button"
             data-onboarding-target="gmail-connect" disabled={!gmail?.configured || Boolean(gmailOperation)} onClick={() => void authorizeGmail()}>
             {gmailOperation === 'authorizing' ? '正在開啟授權…' : gmail?.connected ? '重新授權 Gmail' : '連接 Gmail'}
           </Button>
+          {gmailWorkspaceEnabled && gmail?.connected ? <Button variant="secondary" type="button" disabled={Boolean(gmailOperation)} onClick={() => void disconnectGmailAccount()}>
+            {gmailOperation === 'disconnecting' ? '正在解除連線…' : '解除 Gmail 連線'}
+          </Button> : null}
         </div>
         <OperationFeedback feedback={gmailFeedback} />
       </PlatformCard>
-      <PlatformCard name="LINE" status={lineBusy ? 'connecting' : lineStatus} description={lineDescription}>
+      {gmailWorkspaceEnabled ? <div className="settings-demo-integrations__row" data-onboarding-target="line-status"><strong>LINE</strong><span>目前未開放</span></div> : <PlatformCard name="LINE" status={lineBusy ? 'connecting' : lineStatus} description={lineDescription}>
         {line?.connectionId ? <dl className="platform-details">
           <div><dt>上次處理 Webhook</dt><dd>{line.lastProcessedAt ? new Date(line.lastProcessedAt).toLocaleString('zh-TW') : '尚無紀錄'}</dd></div>
           <div><dt>事件處理</dt><dd>待處理 {line.pendingCount}・失敗 {line.failedCount}</dd></div>
@@ -230,7 +252,7 @@ export function SettingsPlatformConnections() {
           </div>
         </form>
         <OperationFeedback feedback={lineFeedback} />
-      </PlatformCard>
+      </PlatformCard>}
     </div>}
   </article>;
 }

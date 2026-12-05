@@ -1,5 +1,11 @@
 # Development Log
 
+## 2026-12-05 - Private Gmail Workspace
+
+- Added an opt-in hosted mode for Gmail OAuth, manual sync, and the existing case workflow. It uses the existing Session, CSRF, and RLS controls. The frontend build keeps real Workspace data separate from the synthetic preview.
+- Gmail sync saves its continuation on the Workspace's connection. Users can scan the latest batch or continue the prior scan. Disconnect clears the CaseBee credentials and continuation and keeps imported records.
+- Local acceptance uses a disposable PostgreSQL 16 database and a Gmail fixture. Live provider and hosted verification require approval of the database and deployment changes in the deployment guide.
+
 ## Public Google sign-in for the hosted workspace experience
 
 - Added an explicit public sign-in option restricted to the hosted login-only configuration. Google-verified identities can open the synthetic workspace with server-backed sessions. The private data and integration gates continue to apply.

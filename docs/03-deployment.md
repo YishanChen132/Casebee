@@ -67,6 +67,46 @@ npm run start --workspace @casebee/api
 
 首次登入後確認教學會自動開啟。完成或跳過後可瀏覽合成示範工作區，工作區操作只更新此分頁記憶體。確認瀏覽過程只有 Session 相關 API 請求，私人資料、Gmail／LINE、Webhook 與排程維持關閉。
 
+## Gmail 私人工作區驗收
+
+先以兩個明確授權的測試信箱執行。部署前須審查並核准 Gmail 驗收版、目標資料庫、Migration 012 與下列角色權限。由 Migration Owner 執行既有 migration runner，只套用尚未記錄的 012。012 為 `integration_oauth_states` 啟用並強制 Workspace RLS，並在已有 RLS 保護的 `platform_connections` 增加可空的 Gmail 同步游標欄位。它不修改或歸屬舊郵件、案件及客戶。保持 API 角色 `casebee_app` 的 `NOSUPERUSER NOBYPASSRLS`，沿用 Google 登入所需的四張驗證表權限。
+
+```sql
+GRANT SELECT, INSERT, DELETE ON public.integration_oauth_states TO casebee_app;
+GRANT SELECT, INSERT, UPDATE ON public.platform_connections, public.gmail_skipped_messages,
+  public.customers, public.cases, public.messages, public.ai_extractions, public.ai_review_items,
+  public.alerts, public.message_exclusion_rules TO casebee_app;
+GRANT SELECT, INSERT ON public.message_reply_status_history, public.ai_review_history TO casebee_app;
+GRANT SELECT ON public.rag_examples, public.business_profiles, public.business_risk_scores TO casebee_app;
+```
+
+Gmail 開關只放行 OAuth、手動同步及既有訊息、案件、客戶和人工審核流程所需的端點。驗收版保持 LINE、Webhook、背景排程、Demo 匯入、跨平台連結寫入及其他一般業務 API 關閉。API 密碼與 Gmail OAuth Secret 只寫入平台秘密欄位。保留 `CASEBEE_SERVE_WEB=true`、`CASEBEE_AUTH_REQUIRED=true`、`CASEBEE_LOGIN_ONLY=true`、原有同源 HTTPS 設定及 `DATABASE_URL` 的 `sslmode=verify-full`。
+
+| 設定 | Gmail 驗收值 |
+| --- | --- |
+| `CASEBEE_GMAIL_WORKSPACE_ENABLED`、`VITE_GMAIL_WORKSPACE_ENABLED` | `true` |
+| `CASEBEE_DATA_ACCESS_ENABLED`、`VITE_DATA_ACCESS_ENABLED`、`VITE_WORKSPACE_PREVIEW_ENABLED` | `false`。同時移除 Build Command 內任何舊的 `VITE_WORKSPACE_PREVIEW_ENABLED=true` 指派 |
+| `VITE_API_BASE_URL` | 空值 |
+| `CASEBEE_GOOGLE_PUBLIC_LOGIN`、`CASEBEE_GOOGLE_ALLOWED_EMAILS` | 驗收用 `false`，填入兩個核准的登入帳號 |
+| `CASEBEE_LINE_ENABLED`、`LINE_WORKER_ENABLED`、`GMAIL_AUTO_POLL_ENABLED` | `false` |
+| `CASEBEE_TEST_MODE` | 留空 |
+| `AI_PROVIDER` | `rule`，使用本機規則判讀 |
+| `GMAIL_POLL_QUERY`、`GMAIL_POLL_MAX_RESULTS` | 建議 `in:inbox newer_than:30d`、`10`。每次掃描一批，使用者可手動同步下一批，搜尋範圍由設定決定 |
+| `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | Gmail API 專用 Google Cloud 專案的 Web OAuth Client，與登入 OAuth 專案分開 |
+| `GOOGLE_REDIRECT_URI` | `https://casebee.onrender.com/api/integrations/gmail/callback`，Google Cloud 登記相同網址 |
+| `CASEBEE_TOKEN_ENCRYPTION_KEY` | 32 bytes 的金鑰，以 Hex 或 Base64 輸入。若已存在有效金鑰，沿用 |
+
+Gmail 授權頁使用 Testing 發布狀態，將核准的驗收信箱列為測試使用者。Gmail 讀取使用 `gmail.readonly` 與 `userinfo.email`。案例與郵件會在伺服器持久化；公開開放前須確認 Google 的 restricted scope 驗證及安全評估要求。解除連線會清除 CaseBee 中的 Gmail 憑證並保留資料；使用者可另從 Google 帳戶的第三方連線移除該專案的授權。 [Gmail OAuth scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Google 第三方連線](https://myaccount.google.com/connections)
+
+本機驗收使用 Node、OpenSSL、Docker 與已下載的 `postgres:16-alpine` 映像。以下指令會以合成 Gmail 供應商測試實際 API、TLS、Session、CSRF、RLS 與分批同步。測試只連線到本機，結束後清除自己建立的容器。
+
+```sh
+VITE_GMAIL_WORKSPACE_ENABLED=true VITE_WORKSPACE_PREVIEW_ENABLED=false VITE_DATA_ACCESS_ENABLED=false npm run build
+bash tests/api/gmail-workspace-acceptance.sh
+```
+
+真實環境驗收時，A 登入後授權並查看狀態，重複同步同一批確認去重，再同步下一批。核對訊息、AI 判讀、客戶與案件，登出並重登入後重看。B 先確認無法讀取 A 的連線及資料，再授權自己的信箱並同步。A 解除連線後，確認無法再同步、既有案件仍在、B 保持可用。另驗證缺少 Session 或 CSRF 的請求、錯誤或重放 OAuth state，以及 LINE／Webhook／Demo 匯入均被拒絕。
+
 ## 建議架構與費用
 
 選 **Render 同區域的一個付費 Node Web Service，加一個付費 Render Postgres 16**。兩個服務選同一區域，台灣使用者可先評估 Singapore。Web Service 由 Render 終止 HTTPS，Express 在同一網址提供 Vite 靜態檔與 `/api/*`。Gmail、LINE 的背景排程原本就在 API 程序內，初期用一個執行個體即可，不需另租 Worker、Redis、靜態站或自管反向代理。Gmail 工作與 LINE 收件匣保存在 PostgreSQL，勿使用 Web Service 的暫存檔案系統儲存資料。 [Render Web Services](https://render.com/docs/web-services) · [區域](https://render.com/docs/regions) · [網域與 TLS](https://render.com/docs/custom-domains)

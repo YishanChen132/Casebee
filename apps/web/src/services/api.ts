@@ -6,6 +6,7 @@ export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 export const authRequired = import.meta.env.VITE_AUTH_REQUIRED === 'true';
 export const privateDataAccessEnabled = import.meta.env.VITE_DATA_ACCESS_ENABLED === 'true';
 export const workspacePreviewEnabled = import.meta.env.VITE_WORKSPACE_PREVIEW_ENABLED === 'true';
+export const gmailWorkspaceEnabled = import.meta.env.VITE_GMAIL_WORKSPACE_ENABLED === 'true';
 export const usesSyntheticWorkspace = isDemoMode || workspacePreviewEnabled;
 export const authExpiredEvent = 'casebee:auth-expired';
 
@@ -303,11 +304,16 @@ export function importMessage(input: {platform: Platform; senderName: string; te
 }
 
 export function getGmailAuthUrl() {
+  if (gmailWorkspaceEnabled) return post<{url: string}>('/api/integrations/gmail/auth', {});
   return request<{url: string}>('/api/integrations/gmail/auth');
 }
 
+export function disconnectGmail() {
+  return post<{ok: boolean}>('/api/integrations/gmail/disconnect', {});
+}
+
 export function getGmailStatus() {
-  return request<{configured: boolean; connected: boolean; lastError?: string | null; accountEmail: string | null; lastSyncedAt: string | null; redirectUri: string; autoPollEnabled: boolean; autoPollIntervalSeconds: number}>('/api/integrations/gmail/status');
+  return request<{configured: boolean; connected: boolean; lastError?: string | null; accountEmail: string | null; lastSyncedAt: string | null; redirectUri: string; autoPollEnabled: boolean; autoPollIntervalSeconds: number; hasMore?: boolean}>('/api/integrations/gmail/status');
 }
 
 export function getLineStatus() {
@@ -318,18 +324,16 @@ export function connectLine(input: {channelId: string; channelSecret: string; ac
   return post<{id: string; channelId: string; botUserId: string}>('/api/integrations/line/connections', input);
 }
 
-export function pollGmail() {
+export function pollGmail(continuePrevious = false) {
   return post<{
     checkedCount: number;
     importedCount: number;
     skippedCount: number;
     emptyCount: number;
     failedCount: number;
-    query: string;
-    imported: ImportPipelineResult[];
-    skipped: Array<{gmailMessageId: string; messageId?: string; category: string; reason: string}>;
-    failed: Array<{gmailMessageId: string; reason: string}>;
-  }>('/api/integrations/gmail/poll', {});
+    hasMore?: boolean;
+    skipped: Array<{category: string}>;
+  }>('/api/integrations/gmail/poll', continuePrevious ? {continue: true} : {});
 }
 
 export function getSkippedGmailMessages(status: 'pending' | 'restored' | 'all' = 'pending') {

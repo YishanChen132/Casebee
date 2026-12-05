@@ -22,9 +22,11 @@ This document records frontend/backend API agreements. Update it whenever an end
 - `POST /api/messages/import`
 - `POST /api/webhooks/line`
 - `GET /api/integrations/gmail/auth`
+- `POST /api/integrations/gmail/auth`
 - `GET /api/integrations/gmail/callback`
 - `GET /api/integrations/gmail/status`
 - `POST /api/integrations/gmail/poll`
+- `POST /api/integrations/gmail/disconnect`
 - `POST /api/ai/analyze-message`
 - `POST /api/rules/run`
 - `GET /api/rules/status`
@@ -448,7 +450,7 @@ Response:
 
 ### `GET /api/integrations/gmail/auth`
 
-Returns a Google OAuth authorization URL.
+Returns a Google OAuth authorization URL in legacy mode. The hosted Gmail Workspace uses the Session- and CSRF-protected `POST /api/integrations/gmail/auth` endpoint.
 
 Requires:
 
@@ -458,13 +460,15 @@ Requires:
 
 ### `GET /api/integrations/gmail/callback`
 
-OAuth callback endpoint. Stores Gmail access/refresh tokens in `platform_connections`.
+The hosted callback binds the OAuth state and PKCE verifier to the authenticated user and Workspace. It stores encrypted Gmail credentials in `platform_connections`. The status endpoint exposes connection information and `hasMore` without provider credentials or page tokens.
 
 ### `POST /api/integrations/gmail/poll`
 
 Polls recent Gmail messages and imports them into the message-to-case pipeline.
 
-Response:
+With hosted Gmail Workspace enabled, the response contains `checkedCount`, `importedCount`, `skippedCount`, `emptyCount`, `failedCount`, `hasMore`, and `skipped` categories. Send `{}` to start from the newest page or `{"continue":true}` to resume. A failed page retains its position for retry.
+
+Legacy response:
 
 ```json
 {
@@ -486,6 +490,10 @@ Deduplication behavior:
 
 - Each Gmail message is checked by `gmailMessageId` stored in `messages.raw_payload`.
 - Existing Gmail messages are returned in `skipped` and are not imported again.
+
+### `POST /api/integrations/gmail/disconnect`
+
+Hosted Gmail Workspace only. Clears the saved Gmail authorization and continuation in the authenticated Workspace. Returns `{"data":{"ok":true}}` and retains existing messages, customers, and cases.
 
 ### `POST /api/demo/import`
 

@@ -184,6 +184,22 @@ export async function assertWorkspaceSecurity() {
   if (failure) throw new Error('Login-only Workspace startup check: ' + failure);
 }
 
+export async function assertGmailOAuthStateSecurity() {
+  const {rows: [result]} = await pool.query<{status: string}>(`
+    SELECT CASE WHEN c.relrowsecurity AND c.relforcerowsecurity AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_policy p
+      WHERE p.polrelid = c.oid AND p.polname = 'workspace_isolation_integration_oauth_states'
+    ) AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid = pg_catalog.to_regclass('public.platform_connections')
+        AND a.attname = 'gmail_sync_cursor' AND NOT a.attisdropped
+    ) THEN 'ready' ELSE 'missing' END AS status
+    FROM pg_catalog.pg_class c
+    WHERE c.oid = pg_catalog.to_regclass('public.integration_oauth_states')
+  `);
+  if (result?.status !== 'ready') throw new Error('Gmail Workspace requires OAuth state RLS and the Gmail sync cursor from Migration 012');
+}
+
 let platformSecurityCheck: Promise<boolean> | null = null;
 export function hasPlatformSecurity() {
   platformSecurityCheck ??= pool.query(`

@@ -8,7 +8,7 @@ import {DashboardPage} from './pages/DashboardPage';
 import {KanbanPage} from './pages/KanbanPage';
 import {MessagesPage} from './pages/MessagesPage';
 import {SettingsPage, type SettingsSection} from './pages/SettingsPage';
-import {authExpiredEvent, authRequired, closeWorkspacePreview, getAuthUser, initializeCsrf, isDemoMode, logout, openWorkspacePreview, privateDataAccessEnabled, workspacePreviewEnabled, type AuthUser} from './services/api';
+import {authExpiredEvent, authRequired, closeWorkspacePreview, getAuthUser, gmailWorkspaceEnabled, initializeCsrf, isDemoMode, logout, openWorkspacePreview, privateDataAccessEnabled, workspacePreviewEnabled, type AuthUser} from './services/api';
 
 export interface NavigationTarget {
   messageId?: string;
@@ -187,7 +187,7 @@ export function App() {
         setAuthAttempt((current) => current + 1);
       } : undefined} />;
   }
-  if (user && !privateDataAccessEnabled && !workspacePreviewEnabled) {
+  if (user && !privateDataAccessEnabled && !workspacePreviewEnabled && !gmailWorkspaceEnabled) {
     return <AuthLayout>
       <h1 id="login-title">私人工作區已建立</h1>
       <p className="auth-card__description">嗨，{user.displayName}。工作區的資料存取尚未啟用。</p>

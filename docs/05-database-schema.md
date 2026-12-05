@@ -30,6 +30,8 @@ Stores client identity and preferred platform.
 
 Stores OAuth tokens and sync status for external platforms such as Gmail.
 
+Migration 011 added encrypted platform credentials. Migration 012 adds the nullable `gmail_sync_cursor` JSONB field for the current search and page token. The cursor stays on its RLS-protected connection row and is cleared on disconnect. Migration 012 also applies forced Workspace RLS to the existing `integration_oauth_states` table.
+
 ### `cases`
 
 Stores structured case records generated from messages.

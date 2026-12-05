@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {RagExample, RuleScheduleStatus} from '@casebee/shared';
-import {getMessageExclusionRules, getRagExamples, getRuleStatus, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type AuthUser, type MessageExclusionRule} from '../services/api';
+import {getMessageExclusionRules, getRagExamples, getRuleStatus, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type AuthUser, type MessageExclusionRule} from '../services/api';
 import {SettingsReferenceCases} from './SettingsReferenceCases';
 import {SettingsPlatformConnections} from './SettingsPlatformConnections';
 import {Button} from '../components/ui/Button';
@@ -116,7 +116,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide, accou
             </div>
           </div>
           <div className="integration-actions integration-actions--left">
-            {!usesSyntheticWorkspace ? <button type="button" onClick={handleRunRules}>執行規則檢查</button> : <span className="status-pill">使用預先生成提醒</span>}
+            {gmailWorkspaceEnabled ? <span className="status-pill">同步時檢查規則</span> : !usesSyntheticWorkspace ? <button type="button" onClick={handleRunRules}>執行規則檢查</button> : <span className="status-pill">使用預先生成提醒</span>}
           </div>
         </article>
         <article className="page-card knowledge-card settings-section settings-section--exclusions">
@@ -140,7 +140,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide, accou
           <p>重看平台串接步驟，或直接認識工作區的四個主要頁面。</p>
           <div className="settings-guide-actions">
             <Button variant="secondary" type="button" onClick={() => onOpenGuide({kind: 'platform', platform: 'Gmail'})}>Gmail 串接教學</Button>
-            <Button variant="secondary" type="button" onClick={() => onOpenGuide({kind: 'platform', platform: 'LINE'})}>LINE 串接教學</Button>
+            {!gmailWorkspaceEnabled ? <Button variant="secondary" type="button" onClick={() => onOpenGuide({kind: 'platform', platform: 'LINE'})}>LINE 串接教學</Button> : null}
             <Button type="button" onClick={() => onOpenGuide({kind: 'tour'})}>開始工作區導覽</Button>
           </div>
         </article> : null}

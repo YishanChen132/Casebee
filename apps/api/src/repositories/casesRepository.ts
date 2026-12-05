@@ -215,8 +215,9 @@ export async function restoreNonCaseCase(caseId: string) {
 }
 
 export async function createCaseFromExtraction(input: {customer: Customer; platform: Platform; extraction: AiExtraction}): Promise<CaseRecord> {
-  const id = `case-${randomUUID()}`;
-  const code = `#CB-${Date.now().toString().slice(-6)}`;
+  const uuid = randomUUID();
+  const id = `case-${uuid}`;
+  const code = `#CB-${uuid.replaceAll('-', '').slice(0, 12).toUpperCase()}`;
   const projectItem = input.extraction.projectItem ?? '待釐清需求';
   const title = isMeaningfulDisplayText(input.customer.name) ? sanitizeDisplayText(input.customer.name) : sanitizeDisplayText(input.extraction.clientName) || '未命名案件';
   const customerName = isMeaningfulDisplayText(input.customer.name) ? sanitizeDisplayText(input.customer.name) : title;

@@ -15,6 +15,10 @@ export async function consumeIntegrationOAuthState(input: {state: string; provid
   return result.rowCount === 1;
 }
 
+export async function clearGmailOAuthStates(workspaceId: string) {
+  await pool.query("DELETE FROM integration_oauth_states WHERE workspace_id = $1 AND provider = 'Gmail'", [workspaceId]);
+}
+
 export async function upsertIntegrationRoute(input: {connectionId: string; provider: string; externalAccountSubject: string; workspaceId: string; channelSecret?: string | null; active?: boolean}) {
   const existing = await pool.query('SELECT workspace_id,connection_id,active FROM integration_connection_routes WHERE provider=$1 AND external_account_subject=$2 FOR UPDATE', [input.provider, input.externalAccountSubject]);
   if (existing.rows[0]?.active && (String(existing.rows[0].workspace_id) !== input.workspaceId || String(existing.rows[0].connection_id) !== input.connectionId)) throw new Error('Integration account is already connected to another workspace');

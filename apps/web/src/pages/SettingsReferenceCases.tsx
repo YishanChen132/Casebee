@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type FormEvent} from 'react';
 import type {Platform, RagExample} from '@casebee/shared';
 import {Button} from '../components/ui/Button';
 import {Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger} from '../components/ui/dialog';
-import {createRagExample, deactivateRagExample, usesSyntheticWorkspace, workspacePreviewEnabled} from '../services/api';
+import {createRagExample, deactivateRagExample, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled} from '../services/api';
 import {displayText} from '../utils/displayText';
 
 const platforms: Platform[] = ['Manual', 'Gmail', 'LINE', 'Instagram'];
@@ -171,7 +171,7 @@ export function SettingsReferenceCases({examples, loadState, onReload, onCreated
         <h2>參考案例管理</h2>
         {loadState === 'ready' ? <p>{examples.length} 筆案例 · {activeCount} 筆啟用</p> : null}
       </div>
-      {!usesSyntheticWorkspace && loadState === 'ready' ? <CreateReferenceCase onCreated={(item) => {
+      {!usesSyntheticWorkspace && !gmailWorkspaceEnabled && loadState === 'ready' ? <CreateReferenceCase onCreated={(item) => {
         onCreated(item);
         setQuery('');
         setStatus('all');
@@ -218,7 +218,7 @@ export function SettingsReferenceCases({examples, loadState, onReload, onCreated
               <h3 id="reference-case-title" tabIndex={-1} ref={heading}>{displayText(selected.title, '未命名案例')}</h3>
               <p>{displayText(selected.projectItem, '未命名專案')} · {selected.platform}</p>
             </div>
-            {selected.isActive && !usesSyntheticWorkspace ? <Button type="button" variant="secondary" disabled={Boolean(pendingId)}
+            {selected.isActive && !usesSyntheticWorkspace && !gmailWorkspaceEnabled ? <Button type="button" variant="secondary" disabled={Boolean(pendingId)}
               onClick={() => void deactivate(selected)}>{pendingId === selected.id ? '停用中…' : '停用案例'}</Button> : null}
           </header>
           <dl className="reference-facts">

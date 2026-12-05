@@ -2,7 +2,7 @@ import {useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react';
 import type {NavigateToPage, NavigationTarget} from '../../App';
 import {Button} from '../ui/Button';
 import type {PageId} from './AppShell';
-import {workspacePreviewEnabled} from '../../services/api';
+import {gmailWorkspaceEnabled, workspacePreviewEnabled} from '../../services/api';
 
 const anchor = (name: string) => `[data-onboarding-target="${name}"]`;
 
@@ -344,15 +344,16 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
         <h2 id="onboarding-title" tabIndex={-1} ref={heading}>{title}</h2>
         {progress.kind === 'choose' ? <>
           <p>{workspacePreviewEnabled ? '這個工作區使用合成示範資料。你可以先了解 Gmail／LINE 如何連接，或直接開始工作區導覽。'
+            : gmailWorkspaceEnabled ? '連接 Gmail 後，可手動同步郵件至私人工作區。你也可以先開始工作區導覽。'
             : 'CaseBee 將 Gmail 郵件和 LINE 官方帳號的訊息集中到工作區。你想先連接哪一個平台？'}</p>
           <Button className="onboarding-panel__start" type="button" onClick={startTour}>稍後連接，開始導覽</Button>
           <div className="onboarding-platforms">
             <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'Gmail', index: 0})}>
               <strong>Gmail</strong><span>授權讀取郵件</span>
             </button>
-            <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'LINE', index: 0})}>
+            {!gmailWorkspaceEnabled ? <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'LINE', index: 0})}>
               <strong>LINE</strong><span>串接官方帳號</span>
-            </button>
+            </button> : null}
           </div>
         </> : <p>{previewPlatform && progress.kind === 'platform' ? previewPlatformDescriptions[previewPlatform][progress.index] : step?.description}</p>}
         {showExample && step?.example ? <div className="onboarding-example"><strong>教學示意</strong><p>{step.example}</p></div> : null}

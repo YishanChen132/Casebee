@@ -5,13 +5,14 @@ import {CodeChallengeMethod} from 'google-auth-library';
 import {findGmailSkippedMessageById, markGmailSkippedMessageError, markGmailSkippedMessageRestored, markGmailSkippedMessageRetry, upsertGmailSkippedMessage} from '../repositories/gmailSkippedMessagesRepository.js';
 import {findSenderEmailExclusionRule} from '../repositories/messageExclusionRulesRepository.js';
 import {createMessage, findLatestCaseIdByThreadId, findMessageByGmailMessageId} from '../repositories/messagesRepository.js';
-import {getPlatformConnection, getPlatformConnectionById, markPlatformSynced, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
-import {saveIntegrationOAuthState, consumeIntegrationOAuthState, upsertIntegrationRoute} from '../repositories/integrationRepository.js';
+import {disableGmailConnections, getPlatformConnection, getPlatformConnectionById, markPlatformSynced, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
+import {clearGmailOAuthStates, saveIntegrationOAuthState, consumeIntegrationOAuthState, upsertIntegrationRoute} from '../repositories/integrationRepository.js';
 import {inferCustomerName} from './customerNameInference.js';
 import {normalizeEmailBody} from './emailBodyNormalizer.js';
 import {preprocessEmail} from './emailPreprocessor.js';
 import {importMessage} from './messageImportService.js';
-import {pool, withDatabaseTransaction} from '../db/pool.js';
+import {pool, runWorkspaceTransaction, withDatabaseTransaction} from '../db/pool.js';
+import {gmailWorkspaceEnabled} from './gmailWorkspaceAccess.js';
 import {classifyPreparedMessage, type MessageType} from './messageClassifier.js';
 
 const gmailScopes = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/userinfo.email'];
@@ -56,7 +57,7 @@ function getGmailConfigStatus() {
 function getGmailAutoPollStatus() {
   const intervalSeconds = Number(process.env.GMAIL_AUTO_POLL_INTERVAL_SECONDS ?? 60);
   return {
-    autoPollEnabled: (process.env.GMAIL_AUTO_POLL_ENABLED ?? 'true').toLowerCase() !== 'false',
+    autoPollEnabled: !gmailWorkspaceEnabled && (process.env.GMAIL_AUTO_POLL_ENABLED ?? 'true').toLowerCase() !== 'false',
     autoPollIntervalSeconds: Number.isFinite(intervalSeconds) && intervalSeconds >= 30 ? intervalSeconds : 60,
   };
 }
@@ -190,6 +191,9 @@ export async function handleGmailCallback(input: {code: string; state: string; c
   if (!await consumeIntegrationOAuthState({state: input.state, provider: 'Gmail', userId: input.userId, workspaceId: input.workspaceId, codeVerifier: input.codeVerifier})) throw new Error('Invalid or expired Gmail authorization state');
   const oauth2Client = getOAuthClient();
   const {tokens} = await oauth2Client.getToken({code: input.code, codeVerifier: input.codeVerifier});
+  if (gmailWorkspaceEnabled && (!tokens.access_token || !tokens.refresh_token || !tokens.scope?.split(' ').includes(gmailScopes[0]))) {
+    throw new Error('Gmail read access and offline authorization are required');
+  }
   oauth2Client.setCredentials(tokens);
 
   const oauth2 = google.oauth2({auth: oauth2Client, version: 'v2'});
@@ -208,29 +212,48 @@ export async function handleGmailCallback(input: {code: string; state: string; c
       tokenType: tokens.token_type ?? null,
       expiryDate: tokens.expiry_date ?? null,
     });
-    await upsertIntegrationRoute({connectionId: connection.id, provider: 'Gmail', externalAccountSubject: subject, workspaceId: input.workspaceId});
+    if (gmailWorkspaceEnabled) await disableGmailConnections(connection.id);
+    else await upsertIntegrationRoute({connectionId: connection.id, provider: 'Gmail', externalAccountSubject: subject, workspaceId: input.workspaceId});
     return connection;
   });
 }
 
+export class GmailOperationInProgress extends Error {}
+
+export function runGmailWorkspaceOperation<T>(workspaceId: string, work: () => Promise<T>) {
+  return runWorkspaceTransaction(workspaceId, async () => {
+    const {rows: [lock]} = await pool.query<{status: string}>(`
+      SELECT CASE WHEN pg_try_advisory_xact_lock(hashtextextended($1, 0))
+        THEN 'acquired' ELSE 'busy' END AS status`, [`gmail-workspace:${workspaceId}`]);
+    if (lock?.status !== 'acquired') throw new GmailOperationInProgress();
+    return work();
+  });
+}
+
+export async function disconnectGmail(workspaceId: string) {
+  await clearGmailOAuthStates(workspaceId);
+  await disableGmailConnections();
+}
+
 export async function getGmailStatus() {
-  const connection = await getPlatformConnection('Gmail');
+  const connection = await getPlatformConnection('Gmail', undefined, gmailWorkspaceEnabled);
   const config = getGmailConfigStatus();
   const autoPoll = getGmailAutoPollStatus();
   return {
     configured: config.configured,
     connected: Boolean(connection?.refreshToken || connection?.accessToken),
     connectionId: connection?.id ?? null,
-    lastError: connection?.lastError ?? null,
+    lastError: connection?.lastError && gmailWorkspaceEnabled ? 'Gmail connection needs attention' : connection?.lastError ?? null,
     accountEmail: connection?.accountEmail ?? null,
     lastSyncedAt: connection?.lastSyncedAt ?? null,
     redirectUri: config.redirectUri,
+    ...(gmailWorkspaceEnabled && {hasMore: connection?.gmailSyncCursor?.query === gmailPollQuery()}),
     ...autoPoll,
   };
 }
 
 async function getAuthorizedGmailContext(connectionId?: string) {
-  const connection = connectionId ? await getPlatformConnectionById(connectionId) : await getPlatformConnection('Gmail');
+  const connection = connectionId ? await getPlatformConnectionById(connectionId) : await getPlatformConnection('Gmail', undefined, gmailWorkspaceEnabled);
   const config = getGmailConfigStatus();
   if (!config.configured) {
     throw new Error('Gmail OAuth environment variables are not configured');
@@ -353,13 +376,27 @@ async function importFetchedGmailMessage(input: {gmailMessageId: string; connect
   return {result, existingMessage: null};
 }
 
-export async function pollGmailMessages(connectionId?: string) {
+function gmailPollQuery() {
+  return process.env.GMAIL_POLL_QUERY ?? 'newer_than:30d';
+}
+
+export async function pollGmailMessages(connectionId?: string, continuePrevious = false) {
   const {gmail, connection} = await getAuthorizedGmailContext(connectionId);
   const lock = await pool.query("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired", [`gmail-sync:${connection.id}`]);
   if (!lock.rows[0]?.acquired) throw new Error('Gmail sync is already running');
   const maxResults = Number(process.env.GMAIL_POLL_MAX_RESULTS ?? 10);
-  const query = process.env.GMAIL_POLL_QUERY ?? 'newer_than:30d';
-  const list = await gmail.users.messages.list({userId: 'me', maxResults: Number.isFinite(maxResults) ? maxResults : 10, q: query});
+  const query = gmailPollQuery();
+  let pageToken = gmailWorkspaceEnabled && continuePrevious && connection.gmailSyncCursor?.query === query
+    ? connection.gmailSyncCursor.pageToken : undefined;
+  const listPage = () => gmail.users.messages.list({
+    userId: 'me', maxResults: Number.isFinite(maxResults) ? maxResults : 10, q: query, pageToken,
+  });
+  const list = await listPage().catch(error => {
+    // Gmail can invalidate a saved page token while the mailbox changes.
+    if (!pageToken || error?.response?.status !== 400) throw error;
+    pageToken = undefined;
+    return listPage();
+  });
   const imported = [];
   const skipped: Array<{gmailMessageId: string; messageId?: string; category: string; reason: string}> = [];
   const failed: Array<{gmailMessageId: string; reason: string}> = [];
@@ -404,9 +441,9 @@ export async function pollGmailMessages(connectionId?: string) {
         continue;
       }
 
-      imported.push(
-        await importMessage({
+      const saveMessage = () => importMessage({
           platform: 'Gmail', connectionId: connection.id,
+          ...(gmailWorkspaceEnabled && {externalMessageId: item.id}),
           senderId: senderEmail,
           senderName: inferCustomerName({from, senderName: parseSenderName(from), senderEmail, subject, text}),
           text,
@@ -427,20 +464,23 @@ export async function pollGmailMessages(connectionId?: string) {
             quotedText: body.quotedText || null,
             signatureText: body.signatureText || null,
           },
-        }),
-      );
+        });
+      imported.push(await (gmailWorkspaceEnabled ? withDatabaseTransaction(saveMessage) : saveMessage()));
     } catch (error) {
-      failed.push({gmailMessageId: item.id, reason: error instanceof Error ? error.message : 'Failed to import Gmail message'});
+      failed.push({gmailMessageId: item.id, reason: !gmailWorkspaceEnabled && error instanceof Error ? error.message : 'Failed to import Gmail message'});
     }
   }
 
-  await markPlatformSynced(connection.id);
+  const nextPageToken = failed.length ? pageToken : list.data.nextPageToken;
+  const cursor = nextPageToken ? {query, pageToken: nextPageToken} : null;
+  await markPlatformSynced(connection.id, gmailWorkspaceEnabled ? cursor : undefined);
   return {
     checkedCount: list.data.messages?.length ?? 0,
     importedCount: imported.length,
     skippedCount: skipped.length,
     emptyCount,
     failedCount: failed.length,
+    ...(gmailWorkspaceEnabled && {hasMore: cursor !== null}),
     query,
     imported,
     skipped,

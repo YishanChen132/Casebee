@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+
+const origin = process.env.FIXTURE_HTTP;
+assert.match(origin ?? '', /^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/);
+
+async function send(path, {session = new Map(), method = 'GET', csrf = false, body, status = 200} = {}) {
+  const headers = {Accept: 'application/json', Cookie: Array.from(session, ([name, value]) => name + '=' + value).join('; ')};
+  if (csrf) headers['X-CSRF-Token'] = session.get('casebee_csrf');
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(origin + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: AbortSignal.timeout(12_000),
+  });
+  for (const cookie of response.headers.getSetCookie()) {
+    const [pair] = cookie.split(';');
+    const separator = pair.indexOf('=');
+    const name = pair.slice(0, separator);
+    const value = pair.slice(separator + 1);
+    if (value) session.set(name, value);
+    else session.delete(name);
+  }
+  const result = await response.text();
+  assert.ok(!/fixture-(?:access|refresh|page)-|synthetic provider error marker/.test(result), 'Response leaked provider details');
+  assert.equal(response.status, status, path.split('?')[0]);
+  return response.headers.get('content-type')?.includes('json') ? JSON.parse(result).data : result;
+}
+
+async function finishLogin(account, session) {
+  const {url} = await send('/api/auth/google/start', {session});
+  const query = new URL(url).searchParams;
+  const callback = new URLSearchParams({state: query.get('state'), code: account + ':' + query.get('nonce')});
+  await send('/api/auth/google/callback?' + callback, {session, status: 302});
+}
+
+async function login(account, session = new Map()) {
+  await finishLogin(account, session);
+  await send('/api/auth/csrf', {session});
+  return session;
+}
+
+const gmail = '/api/integrations/gmail/';
+const post = (path, session, status = 200, csrf = true) => send(gmail + path, {session, method: 'POST', status, csrf});
+const callback = (session, state, code, status = 200) => send(gmail + 'callback?' + new URLSearchParams({state, code}), {session, status});
+const status = (session) => send(gmail + 'status', {session});
+
+async function startConsent(session) {
+  const {url} = await post('auth', session);
+  const query = new URL(url).searchParams;
+  assert.match(query.get('scope'), /gmail.readonly/);
+  return query.get('state');
+}
+
+const accountA = await login('A');
+const accountB = await login('B');
+const userA = await send('/api/auth/me', {session: accountA});
+const userB = await send('/api/auth/me', {session: accountB});
+assert.notEqual(userA.workspaceId, userB.workspaceId);
+
+const unapprovedAccount = new Map();
+await finishLogin('C', unapprovedAccount);
+await send('/api/auth/me', {session: unapprovedAccount, status: 401});
+
+await send(gmail + 'status', {status: 401});
+await post('auth', accountA, 403, false);
+await callback(accountA, await startConsent(accountA), 'denied', 400);
+const pending = await startConsent(accountA);
+const stolenState = new Map(accountB);
+stolenState.set('casebee_gmail_state', accountA.get('casebee_gmail_state'));
+stolenState.set('casebee_gmail_verifier', accountA.get('casebee_gmail_verifier'));
+await callback(stolenState, pending, 'B', 400);
+const replayCookies = new Map(accountA);
+await callback(accountA, pending, 'A');
+await callback(replayCookies, pending, 'A', 400);
+assert.equal((await status(accountA)).accountEmail, 'A@example.test');
+assert.equal((await status(accountB)).connected, false);
+
+await post('poll', accountA, 403, false);
+const firstPage = await post('poll', accountA);
+assert.equal(firstPage.importedCount, 1);
+assert.equal(firstPage.hasMore, true);
+const repeat = await post('poll', accountA);
+assert.equal(repeat.importedCount, 0);
+assert.equal(repeat.skippedCount, 1);
+const cases = await send('/api/cases', {session: accountA});
+const customers = await send('/api/customers', {session: accountA});
+const messages = await send('/api/messages', {session: accountA});
+assert.equal(cases.length, 1);
+assert.equal(customers.length, 1);
+assert.equal(messages.length, 1);
+assert.equal(messages[0].caseId, cases[0].id);
+
+const casePath = '/api/cases/' + cases[0].id;
+const customerDetails = '/api/customers/' + customers[0].id + '/details';
+const messagePath = '/api/messages/' + messages[0].id;
+const details = await send(casePath + '/details', {session: accountA});
+assert.ok(details.aiExtractions.length);
+await send(messagePath + '/review', {session: accountA});
+await send(messagePath + '/reanalyze', {method: 'POST', session: accountA, csrf: true});
+await send('/api/rules/status', {session: accountA});
+await send(customerDetails, {session: accountA});
+
+for (const path of ['/api/cases', '/api/customers', '/api/messages']) {
+  assert.deepEqual(await send(path, {session: accountB}), []);
+}
+await send(casePath + '/details', {session: accountB, status: 404});
+await send(customerDetails, {session: accountB, status: 404});
+await callback(accountB, await startConsent(accountB), 'B');
+assert.equal((await post('poll', accountB)).importedCount, 1);
+assert.notEqual((await send('/api/cases', {session: accountB}))[0].id, cases[0].id);
+await send(casePath, {method: 'PATCH', session: accountB, csrf: true, body: {status: '進行中'}, status: 404});
+
+const oldSession = new Map(accountA);
+await send('/api/auth/logout', {session: accountA, method: 'POST', csrf: true});
+await send('/api/messages', {session: accountA, status: 401});
+await send('/api/messages', {session: oldSession, status: 401});
+await login('A', accountA);
+assert.equal((await send('/api/auth/me', {session: accountA})).workspaceId, userA.workspaceId);
+assert.equal((await send('/api/cases', {session: accountA}))[0].id, cases[0].id);
+assert.equal((await send('/api/customers', {session: accountA}))[0].id, customers[0].id);
+assert.equal((await status(accountA)).hasMore, true);
+
+const nextPage = await send(gmail + 'poll', {session: accountA, method: 'POST', csrf: true, body: {continue: true}});
+assert.equal(nextPage.importedCount, 1);
+assert.equal(nextPage.hasMore, false);
+assert.equal((await send('/api/messages', {session: accountA})).length, 2);
+assert.equal((await send('/api/messages', {session: accountB})).length, 1);
+assert.equal((await status(accountB)).hasMore, true);
+assert.equal((await post('poll', accountA)).importedCount, 0);
+
+await post('disconnect', accountA, 403, false);
+const beforeDisconnect = await startConsent(accountA);
+const pendingCookies = new Map(accountA);
+await post('disconnect', accountA);
+assert.equal((await status(accountA)).connected, false);
+assert.equal((await status(accountA)).hasMore, false);
+await callback(pendingCookies, beforeDisconnect, 'A', 400);
+await post('poll', accountA, 503);
+assert.equal((await send('/api/cases', {session: accountA}))[0].id, cases[0].id);
+assert.equal((await status(accountB)).connected, true);
+
+for (const path of ['/api/integrations/line/status', '/api/linking/cases/other']) {
+  await send(path, {session: accountA, status: 503});
+}
+for (const path of ['/api/webhooks/line', '/api/demo/import', '/api/messages/import']) {
+  await send(path, {session: accountA, method: 'POST', csrf: true, body: {}, status: 503});
+}
+console.log('Gmail Workspace HTTP scenario passed');
