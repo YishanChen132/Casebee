@@ -834,133 +834,6 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
           </div>
         </aside>
 
-        {showAnalysis && canShowAiWorkspace ? <section className={`message-analysis-stack ${showMobileReading ? 'message-analysis-stack--mobile-visible' : ''}`}>
-          <article className="page-card message-analysis">
-            <div className="messages-panel-heading">
-              <div>
-                <h2>AI 判讀與下一步</h2>
-                <p>{lastResult ? `剛匯入完成｜模型 ${lastResult.modelName}` : visibleExtraction ? '已讀取此案件的 AI 判讀結果' : '此訊息尚未產生 AI 判讀'}</p>
-              </div>
-            </div>
-          {visibleExtraction ? (
-            <>
-              {visibleCase ? (
-                <section className="analysis-case-summary">
-                   <span className={`risk-badge risk-badge--${visibleCase.riskLevel}`}>{formatRiskLevel(visibleCase.riskLevel)}</span>
-                  <div>
-                    <strong>{displayText(visibleCase.title, '未命名案件')}</strong>
-                    <p>{visibleCase.code}｜{visibleCase.status}{visibleCase.excludedAt ? `｜${exclusionSourceLabels[visibleCase.exclusionSource ?? 'legacy'] ?? visibleCase.exclusionSource ?? '已排除'}` : ''}</p>
-                  </div>
-                  <Button type="button" variant="secondary" size="small" onClick={() => setCaseDrawerId(visibleCase.id)}>查看案件詳情</Button>
-                   {visibleCase.exclusionSource === 'manual_non_case' ? <Button type="button" variant="secondary" size="small" onClick={() => void handleRestoreNonCase(visibleCase.id)}>恢復案件</Button> : null}
-                </section>
-              ) : null}
-               <div className="entity-grid entity-grid--summary" data-onboarding-target="message-analysis">
-                 <span>客戶名稱</span><strong>{displayText(visibleExtraction.clientName, '未擷取')}</strong>
-                 <span>專案項目</span><strong>{displayText(visibleExtraction.projectItem, '未擷取')}</strong>
-                 <span>預算 / 報價金額</span><strong>{visibleExtraction.quoteAmount ? `$${visibleExtraction.quoteAmount.toLocaleString()}` : '未擷取'}</strong>
-                 <span>需求目的</span><strong>{visibleExtraction.intent}</strong>
-                 <span>案件狀態</span><strong>{visibleExtraction.caseStatus}</strong>
-               </div>
-               <span className="analysis-label">案件摘要</span>
-               <p className="analysis-text" data-onboarding-target="message-analysis" style={{whiteSpace: 'pre-line'}}>{displayText(visibleExtraction.summary, '尚無摘要', {preserveLines: true})}</p>
-               <details className="analysis-detail-disclosure">
-                 <summary>查看 AI 擷取明細</summary>
-                 <div className="entity-grid">
-                   <span>交付項目</span><strong>{formatDeliverables(visibleExtraction.deliverables)}</strong>
-                   <span>預期到期時間</span><strong>{visibleExtraction.expectedDeadline ?? '未擷取'}</strong>
-                   <span>缺少資料</span><strong>{visibleExtraction.missingFields.length > 0 ? visibleExtraction.missingFields.map(formatField).join('、') : '無'}</strong>
-                 </div>
-               </details>
-               {reviewDetail && reviewDetail.items.length > 0 ? (
-                 <section className="review-workflow-card">
-                   <div className="messages-panel-heading">
-                     <div>
-                       <h3>AI 人工確認</h3>
-                       <p>確認前不會覆寫案件關鍵欄位。請比較既有值與 AI 建議值後決定。</p>
-                       <small>來源訊息：{selectedMessage?.platform ?? '未知平台'}／{displayText(selectedMessage?.senderName, '未知寄件者')}・對應案件：{displayText(visibleCase?.title, '尚未建立案件')}</small>
-                     </div>
-                    <span>{reviewDetail.items.filter((item) => item.status === 'pending' && !item.isStale).length} 待處理</span>
-                  </div>
-                  {reviewDetail.items.map((item) => (
-                    <article key={item.id} data-onboarding-target={item === guideReviewItem ? 'review-actions' : undefined}
-                      className={item.status === 'pending' ? 'review-field-row' : 'review-field-row review-field-row--resolved'}>
-                      <div>
-                        <strong>{formatField(item.field)}</strong>
-                         <small>{item.isConflict ? '衝突' : reviewSourceLabels[item.source] ?? '欄位變更'}・{item.isStale ? '案件已更新，此建議已過期' : reviewStatusLabels[item.status] ?? '待確認'}</small>
-                      </div>
-                      <div><span>既有值</span><p>{formatReviewValue(item.existingValue)}</p></div>
-                      <div><span>建議值</span><p>{formatReviewValue(item.suggestedValue)}</p></div>
-                      {item.status === 'pending' && !item.isStale ? (
-                        <div className="review-field-actions">
-                          <Button type="button" size="small" onClick={() => void handleResolveReview(item, 'apply')}>採用建議值</Button>
-                          <Button type="button" variant="secondary" size="small" onClick={() => void handleResolveReview(item, 'keep')}>保留目前值</Button>
-                          <input value={manualReviewValues[item.id] ?? ''} onChange={(event) => setManualReviewValues((current) => ({...current, [item.id]: event.target.value}))} placeholder={item.field === 'deliverables' ? '[{"name":"品牌短影音","quantity":3,"unit":"支"}]' : '手動修改值'} />
-                           <Button type="button" variant="secondary" size="small" onClick={() => void handleResolveReview(item, 'edit')} disabled={!manualReviewValues[item.id]?.trim()}>修改後採用</Button>
-                        </div>
-                      ) : null}
-                    </article>
-                  ))}
-                  {reviewDetail.history.length > 0 ? <small>已建立 {reviewDetail.history.length} 筆 review history。</small> : null}
-                  {reviewStatus ? <p>{reviewStatus}</p> : null}
-                </section>
-              ) : null}
-              <section className="next-step-card">
-                <span>下一步</span>
-                <strong>{messageNextStep.title}</strong>
-                <p>{messageNextStep.detail}</p>
-                <Button type="button" variant="secondary" size="small" onClick={handleReanalyzeSelectedMessage} disabled={isReanalyzing}>{isReanalyzing ? '重新分析中...' : '用新版 AI 流程重新分析'}</Button>
-                {reanalyzeStatus ? <small>{reanalyzeStatus}</small> : null}
-              </section>
-           {selectedMessage?.caseId ? (
-                <section className="reply-status-card">
-                  <span>回覆狀態</span>
-                  <strong>{replyStatusLabels[selectedMessage.replyStatus]}</strong>
-                  <p>來源：{selectedMessage.replyStatusSource === 'user' ? '人工設定' : '系統預設'}｜更新時間：{new Date(selectedMessage.replyStatusUpdatedAt).toLocaleString('zh-TW')}</p>
-                  <div className="reply-status-actions">
-                     <Button type="button" size="small" onClick={() => void handleReplyStatusUpdate('replied')}>標記為已回覆</Button>
-                     <Button type="button" variant="secondary" size="small" onClick={() => void handleReplyStatusUpdate('pending_reply')}>標記為待回覆</Button>
-                     <Button type="button" variant="secondary" size="small" onClick={() => void handleReplyStatusUpdate('no_reply_needed')}>標記為不需回覆</Button>
-                  </div>
-                  {replyStatusUpdateStatus ? <small>{replyStatusUpdateStatus}</small> : null}
-                  {replyStatusHistory.length > 0 ? (
-                    <div className="reply-status-history">
-                      <strong>狀態紀錄</strong>
-                      {replyStatusHistory.slice(0, 4).map((item) => (
-                        <small key={item.id}>{replyStatusLabels[item.previousStatus ?? 'All']} → {replyStatusLabels[item.newStatus]}・{item.source === 'user' ? '人工' : '系統'}・{new Date(item.changedAt).toLocaleString('zh-TW')}</small>
-                      ))}
-                    </div>
-                  ) : <small>尚無狀態變更紀錄。</small>}
-                </section>
-              ) : null}
-              {visibleAlerts.length > 0 ? <div className="alerts-list">
-                <h3>規則提醒</h3>
-                {visibleAlerts.map((alert) => (
-                  <article key={alert.id} className={`alert-card alert-card--${alert.severity}`}>
-                    <div className="alert-card__top">
-                      <strong>{alert.title}</strong>
-                      <span>{alertTypeLabels[alert.type] ?? '規則提醒'}</span>
-                    </div>
-                    <p>{formatBackendText(alert.message)}</p>
-                  </article>
-                ))}
-              </div> : null}
-               <SimilarCasesList items={visibleSimilarCases} error={caseDetailError} />
-            </>
-           ) : selectedMessage ? (
-             <>
-               <section className="analysis-empty-state">
-                 <strong>{caseDetailError ? '案件資料載入失敗' : selectedMessage.caseId ? 'AI 判讀資料載入中' : '尚未建案'}</strong>
-                 <p>{caseDetailError || (selectedMessage.caseId ? '正在讀取此案件既有的 AI 擷取資料。' : '這封訊息還沒有進入建案流程，因此中間欄不顯示原信，只保留給分析結果。')}</p>
-              </section>
-            </>
-          ) : (
-            <p>目前沒有訊息。</p>
-          )}
-          </article>
-
-        </section> : null}
-
         <section className={`message-chat-panel ${showMobileReading ? 'message-chat-panel--mobile-visible' : ''}`}>
           <article className="page-card message-chat-card">
             <div className="messages-panel-heading">
@@ -1023,6 +896,133 @@ export function MessagesPage({onNavigate, targetMessageId, targetReviewOnly = fa
               {isMessageLinkingOpen ? <CrossPlatformLinkPanel key={selectedMessage.id} messageId={selectedMessage.id} hideDemoTechnicalDetails onChanged={refreshSelectedReview} /> : null}
             </details> : null}
           </article>
+
+          {showAnalysis && canShowAiWorkspace ? <section className="message-analysis-stack">
+            <article className="page-card message-analysis">
+              <div className="messages-panel-heading">
+                <div>
+                  <h2>AI 判讀與下一步</h2>
+                  <p>{lastResult ? `剛匯入完成｜模型 ${lastResult.modelName}` : visibleExtraction ? '已讀取此案件的 AI 判讀結果' : '此訊息尚未產生 AI 判讀'}</p>
+                </div>
+              </div>
+            {visibleExtraction ? (
+              <>
+                {visibleCase ? (
+                  <section className="analysis-case-summary">
+                     <span className={`risk-badge risk-badge--${visibleCase.riskLevel}`}>{formatRiskLevel(visibleCase.riskLevel)}</span>
+                    <div>
+                      <strong>{displayText(visibleCase.title, '未命名案件')}</strong>
+                      <p>{visibleCase.code}｜{visibleCase.status}{visibleCase.excludedAt ? `｜${exclusionSourceLabels[visibleCase.exclusionSource ?? 'legacy'] ?? visibleCase.exclusionSource ?? '已排除'}` : ''}</p>
+                    </div>
+                    <Button type="button" variant="secondary" size="small" onClick={() => setCaseDrawerId(visibleCase.id)}>查看案件詳情</Button>
+                     {visibleCase.exclusionSource === 'manual_non_case' ? <Button type="button" variant="secondary" size="small" onClick={() => void handleRestoreNonCase(visibleCase.id)}>恢復案件</Button> : null}
+                  </section>
+                ) : null}
+                 <div className="entity-grid entity-grid--summary" data-onboarding-target="message-analysis">
+                   <span>客戶名稱</span><strong>{displayText(visibleExtraction.clientName, '未擷取')}</strong>
+                   <span>專案項目</span><strong>{displayText(visibleExtraction.projectItem, '未擷取')}</strong>
+                   <span>預算 / 報價金額</span><strong>{visibleExtraction.quoteAmount ? `$${visibleExtraction.quoteAmount.toLocaleString()}` : '未擷取'}</strong>
+                   <span>需求目的</span><strong>{visibleExtraction.intent}</strong>
+                   <span>案件狀態</span><strong>{visibleExtraction.caseStatus}</strong>
+                 </div>
+                 <span className="analysis-label">案件摘要</span>
+                 <p className="analysis-text" data-onboarding-target="message-analysis" style={{whiteSpace: 'pre-line'}}>{displayText(visibleExtraction.summary, '尚無摘要', {preserveLines: true})}</p>
+                 <details className="analysis-detail-disclosure">
+                   <summary>查看 AI 擷取明細</summary>
+                   <div className="entity-grid">
+                     <span>交付項目</span><strong>{formatDeliverables(visibleExtraction.deliverables)}</strong>
+                     <span>預期到期時間</span><strong>{visibleExtraction.expectedDeadline ?? '未擷取'}</strong>
+                     <span>缺少資料</span><strong>{visibleExtraction.missingFields.length > 0 ? visibleExtraction.missingFields.map(formatField).join('、') : '無'}</strong>
+                   </div>
+                 </details>
+                 {reviewDetail && reviewDetail.items.length > 0 ? (
+                   <section className="review-workflow-card">
+                     <div className="messages-panel-heading">
+                       <div>
+                         <h3>AI 人工確認</h3>
+                         <p>確認前不會覆寫案件關鍵欄位。請比較既有值與 AI 建議值後決定。</p>
+                         <small>來源訊息：{selectedMessage?.platform ?? '未知平台'}／{displayText(selectedMessage?.senderName, '未知寄件者')}・對應案件：{displayText(visibleCase?.title, '尚未建立案件')}</small>
+                       </div>
+                      <span>{reviewDetail.items.filter((item) => item.status === 'pending' && !item.isStale).length} 待處理</span>
+                    </div>
+                    {reviewDetail.items.map((item) => (
+                      <article key={item.id} data-onboarding-target={item === guideReviewItem ? 'review-actions' : undefined}
+                        className={item.status === 'pending' ? 'review-field-row' : 'review-field-row review-field-row--resolved'}>
+                        <div>
+                          <strong>{formatField(item.field)}</strong>
+                           <small>{item.isConflict ? '衝突' : reviewSourceLabels[item.source] ?? '欄位變更'}・{item.isStale ? '案件已更新，此建議已過期' : reviewStatusLabels[item.status] ?? '待確認'}</small>
+                        </div>
+                        <div><span>既有值</span><p>{formatReviewValue(item.existingValue)}</p></div>
+                        <div><span>建議值</span><p>{formatReviewValue(item.suggestedValue)}</p></div>
+                        {item.status === 'pending' && !item.isStale ? (
+                          <div className="review-field-actions">
+                            <Button type="button" size="small" onClick={() => void handleResolveReview(item, 'apply')}>採用建議值</Button>
+                            <Button type="button" variant="secondary" size="small" onClick={() => void handleResolveReview(item, 'keep')}>保留目前值</Button>
+                            <input value={manualReviewValues[item.id] ?? ''} onChange={(event) => setManualReviewValues((current) => ({...current, [item.id]: event.target.value}))} placeholder={item.field === 'deliverables' ? '[{"name":"品牌短影音","quantity":3,"unit":"支"}]' : '手動修改值'} />
+                             <Button type="button" variant="secondary" size="small" onClick={() => void handleResolveReview(item, 'edit')} disabled={!manualReviewValues[item.id]?.trim()}>修改後採用</Button>
+                          </div>
+                        ) : null}
+                      </article>
+                    ))}
+                    {reviewDetail.history.length > 0 ? <small>已建立 {reviewDetail.history.length} 筆 review history。</small> : null}
+                    {reviewStatus ? <p>{reviewStatus}</p> : null}
+                  </section>
+                ) : null}
+                <section className="next-step-card">
+                  <span>下一步</span>
+                  <strong>{messageNextStep.title}</strong>
+                  <p>{messageNextStep.detail}</p>
+                  <Button type="button" variant="secondary" size="small" onClick={handleReanalyzeSelectedMessage} disabled={isReanalyzing}>{isReanalyzing ? '重新分析中...' : '用新版 AI 流程重新分析'}</Button>
+                  {reanalyzeStatus ? <small>{reanalyzeStatus}</small> : null}
+                </section>
+             {selectedMessage?.caseId ? (
+                  <section className="reply-status-card">
+                    <span>回覆狀態</span>
+                    <strong>{replyStatusLabels[selectedMessage.replyStatus]}</strong>
+                    <p>來源：{selectedMessage.replyStatusSource === 'user' ? '人工設定' : '系統預設'}｜更新時間：{new Date(selectedMessage.replyStatusUpdatedAt).toLocaleString('zh-TW')}</p>
+                    <div className="reply-status-actions">
+                       <Button type="button" size="small" onClick={() => void handleReplyStatusUpdate('replied')}>標記為已回覆</Button>
+                       <Button type="button" variant="secondary" size="small" onClick={() => void handleReplyStatusUpdate('pending_reply')}>標記為待回覆</Button>
+                       <Button type="button" variant="secondary" size="small" onClick={() => void handleReplyStatusUpdate('no_reply_needed')}>標記為不需回覆</Button>
+                    </div>
+                    {replyStatusUpdateStatus ? <small>{replyStatusUpdateStatus}</small> : null}
+                    {replyStatusHistory.length > 0 ? (
+                      <div className="reply-status-history">
+                        <strong>狀態紀錄</strong>
+                        {replyStatusHistory.slice(0, 4).map((item) => (
+                          <small key={item.id}>{replyStatusLabels[item.previousStatus ?? 'All']} → {replyStatusLabels[item.newStatus]}・{item.source === 'user' ? '人工' : '系統'}・{new Date(item.changedAt).toLocaleString('zh-TW')}</small>
+                        ))}
+                      </div>
+                    ) : <small>尚無狀態變更紀錄。</small>}
+                  </section>
+                ) : null}
+                {visibleAlerts.length > 0 ? <div className="alerts-list">
+                  <h3>規則提醒</h3>
+                  {visibleAlerts.map((alert) => (
+                    <article key={alert.id} className={`alert-card alert-card--${alert.severity}`}>
+                      <div className="alert-card__top">
+                        <strong>{alert.title}</strong>
+                        <span>{alertTypeLabels[alert.type] ?? '規則提醒'}</span>
+                      </div>
+                      <p>{formatBackendText(alert.message)}</p>
+                    </article>
+                  ))}
+                </div> : null}
+                 <SimilarCasesList items={visibleSimilarCases} error={caseDetailError} />
+              </>
+             ) : selectedMessage ? (
+               <>
+                 <section className="analysis-empty-state">
+                   <strong>{caseDetailError ? '案件資料載入失敗' : selectedMessage.caseId ? 'AI 判讀資料載入中' : '尚未建案'}</strong>
+                   <p>{caseDetailError || (selectedMessage.caseId ? '正在讀取此案件既有的 AI 擷取資料。' : '這封訊息還沒有進入建案流程，因此中間欄不顯示原信，只保留給分析結果。')}</p>
+                </section>
+              </>
+            ) : (
+              <p>目前沒有訊息。</p>
+            )}
+            </article>
+
+          </section> : null}
 
             {showAiWorkspace && (selectedMessage?.caseId || visibleExtraction?.suggestedReply) ? <article className="page-card message-reply-card">
             <div className="messages-panel-heading">

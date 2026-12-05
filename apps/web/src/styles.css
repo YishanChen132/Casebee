@@ -603,8 +603,7 @@ body:has(.ui-dialog__content[data-state="open"]) .ui-select__content { z-index: 
 .message-thread-card p { display: -webkit-box; margin: 0; overflow: hidden; color: var(--text-secondary); font-size: var(--type-body); overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .message-thread-card small { color: var(--text-secondary); font-size: var(--type-meta); }
 .message-analysis-stack, .message-chat-panel { display: grid; align-content: start; gap: 10px; min-width: 0; }
-.message-analysis-stack { grid-column: 2; }
-.message-chat-panel { grid-column: 2; }
+.message-chat-panel { grid-column: 2; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
 .message-chat-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .messages-mobile-back { display: none; }
 .message-case-action { display: grid; gap: 8px; }
@@ -703,14 +702,11 @@ body:has(.ui-dialog__content[data-state="open"]) .ui-select__content { z-index: 
   .gmail-assistant-panel { grid-template-columns: minmax(0, 1fr) auto auto; }
   .gmail-assistant-panel__actions { justify-content: flex-end; }
   .messages-layout { grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
-  .messages-layout:has(.message-analysis-stack) { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
-  .messages-inbox-panel { grid-column: 1; grid-row: 1 / -1; }
-  .message-chat-panel { grid-column: 2; grid-row: 1; }
-  .message-analysis-stack { grid-column: 2; grid-row: 2; }
+  .messages-inbox-panel { grid-column: 1; grid-row: 1; }
   .messages-layout--integrated { height: calc(100vh - 190px); min-height: 560px; }
-  .messages-inbox-panel, .message-analysis-stack, .message-chat-panel { min-height: 0; max-height: 100%; overflow-y: auto; }
+  .messages-inbox-panel, .message-chat-panel { min-height: 0; max-height: 100%; overflow-y: auto; }
   .messages-inbox-panel { height: 100%; }
-  .message-analysis-stack, .message-chat-panel { padding-right: 2px; }
+  .message-chat-panel { padding-right: 2px; scrollbar-gutter: stable; }
 }
 
 .ui-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; border: 1px solid transparent; border-radius: 7px; padding: 7px 11px; color: white; font-size: var(--type-body); font-weight: var(--weight-medium); line-height: var(--leading-title); cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease; }
@@ -740,8 +736,6 @@ body:has(.ui-dialog__content[data-state="open"]) .ui-select__content { z-index: 
   .messages-inbox-panel--mobile-hidden { display: none; }
   .message-chat-panel { display: none; grid-column: auto; grid-row: auto; }
   .message-chat-panel--mobile-visible { display: grid; }
-  .message-analysis-stack { display: none; grid-column: auto; grid-row: auto; }
-  .message-analysis-stack--mobile-visible { display: grid; }
   .messages-mobile-back { display: inline-flex; margin-bottom: 4px; }
   .customers-layout { grid-template-columns: 1fr; }
   .customer-list-panel { min-height: 0; max-height: none; }
