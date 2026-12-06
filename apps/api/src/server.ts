@@ -17,6 +17,7 @@ import {findReviewHistoryByMessageId, findReviewItemsByMessageId, resolveReviewI
 import {importDemoMessages} from './services/demoImportService.js';
 import {disconnectGmail, getGmailStatus, GmailOperationInProgress, handleGmailCallback, importSkippedGmailMessage, pollGmailMessages, prepareGmailAuth, runGmailWorkspaceOperation} from './services/gmailService.js';
 import {gmailWorkspaceEnabled, isGmailWorkspaceRoute} from './services/gmailWorkspaceAccess.js';
+import {classifyGmailSyncError, GmailSyncError} from './services/gmailSyncErrors.js';
 import {startGmailPollingScheduler} from './services/gmailPollingScheduler.js';
 import {importMessage} from './services/messageImportService.js';
 import {reanalyzeMessage} from './services/messageReanalysisService.js';
@@ -747,6 +748,22 @@ app.post('/api/integrations/gmail/disconnect', async (request, response) => {
   }
 });
 
+const gmailSyncErrorMessages: Record<GmailSyncError['code'], string> = {
+  not_configured: 'Gmail 尚未完成設定，請通知管理者。',
+  not_connected: '請先連接 Gmail。',
+  expired_without_refresh: 'Gmail 授權已過期，請重新授權。',
+  refresh_rejected: 'Google 拒絕更新 Gmail 授權，請重新授權。',
+  authorization_rejected: 'Google 拒絕目前的 Gmail 授權，請重新授權。',
+  gmail_api_disabled: 'Google Cloud 專案未啟用 Gmail API，請通知管理者。',
+  gmail_api_denied: 'Google 拒絕 Gmail 同步，請通知管理者檢查權限或政策。',
+  gmail_rate_limited: 'Gmail 同步已達頻率限制，請稍後重試。',
+  gmail_api_unavailable: '目前無法讀取 Gmail，請稍後重試。',
+  database_permission: '工作區資料庫拒絕同步寫入或讀取，請通知管理者。',
+  database_error: '工作區資料庫暫時無法完成同步，請通知管理者。',
+  sync_busy: '此工作區正在同步或連接 Gmail，請稍後再試。',
+  sync_error: 'CaseBee 無法完成 Gmail 同步，請通知管理者。',
+};
+
 app.post('/api/integrations/gmail/poll', async (request, response) => {
   try {
     const result = await gmailWrite(request, () => pollGmailMessages(undefined, request.body?.continue === true));
@@ -756,7 +773,10 @@ app.post('/api/integrations/gmail/poll', async (request, response) => {
     } else response.json({data: result});
   } catch (error) {
     if (gmailWorkspaceEnabled) {
-      response.status(error instanceof GmailOperationInProgress ? 409 : 503).json({error: {message: 'Gmail sync unavailable'}});
+      const failure = error instanceof GmailOperationInProgress ? new GmailSyncError('sync_busy', 409) : classifyGmailSyncError(error);
+      const {code, status, upstreamStatus} = failure;
+      console.warn('Gmail manual sync failed', {code, status, upstreamStatus});
+      response.status(status).json({error: {message: gmailSyncErrorMessages[code], code}});
       return;
     }
     const message = error instanceof Error ? error.message : 'Failed to poll Gmail';

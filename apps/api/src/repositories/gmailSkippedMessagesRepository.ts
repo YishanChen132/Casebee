@@ -41,7 +41,7 @@ export async function upsertGmailSkippedMessage(input: {
   const result = schema.rows[0]?.scoped ? await pool.query(
     `INSERT INTO gmail_skipped_messages (id, connection_id, gmail_message_id, gmail_thread_id, connection_scope, sender, subject, snippet, category, reason, source, skipped_at, last_error, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), NULL, now())
-      ON CONFLICT (connection_id, gmail_message_id) DO UPDATE SET
+      ON CONFLICT (connection_id, gmail_message_id) WHERE connection_id IS NOT NULL DO UPDATE SET
         connection_scope = EXCLUDED.connection_scope,
         gmail_thread_id = EXCLUDED.gmail_thread_id,
        sender = EXCLUDED.sender,

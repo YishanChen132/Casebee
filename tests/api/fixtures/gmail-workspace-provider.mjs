@@ -58,22 +58,33 @@ export const google = {
     return {users: {messages: {
       async list({userId, pageToken}) {
         assert.equal(userId, 'me');
+        if (auth.tokens.access_token.includes('api-disabled')) {
+          throw Object.assign(new Error('synthetic provider error marker'), {response: {
+            status: 403, data: {error: {errors: [{reason: 'accessNotConfigured'}]}},
+          }});
+        }
+        if (auth.tokens.access_token.includes('refresh-rejected')) {
+          throw Object.assign(new Error('synthetic provider error marker'), {response: {
+            status: 400, data: {error: 'invalid_grant'},
+          }});
+        }
         if (pageToken) {
           assert.equal(pageToken, nextPageToken);
           return {data: {messages: [{id: 'message-2'}]}};
         }
-        return {data: {messages: [{id: 'message-1'}], nextPageToken}};
+        return {data: {messages: [{id: 'message-1'}, {id: 'newsletter-1'}], nextPageToken}};
       },
       async get({userId, id}) {
         assert.equal(userId, 'me');
-        assert.match(id, /^message-[12]$/);
+        assert.match(id, /^(message-[12]|newsletter-1)$/);
         return {data: {
           threadId: 'thread-1',
           internalDate: String(Date.now()),
           payload: {
             mimeType: 'text/plain',
             body: {data: Buffer.from(messageText).toString('base64url')},
-            headers: [{name: 'From', value: `${account} Studio <studio@example.test>`}, {name: 'Subject', value: '品牌短片製作報價'}],
+            headers: [{name: 'From', value: `${account} Studio <studio@example.test>`},
+              {name: 'Subject', value: id === 'newsletter-1' ? 'newsletter' : '品牌短片製作報價'}],
           },
         }};
       },

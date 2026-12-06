@@ -13,6 +13,7 @@ import {preprocessEmail} from './emailPreprocessor.js';
 import {importMessage} from './messageImportService.js';
 import {pool, runWorkspaceTransaction, withDatabaseTransaction} from '../db/pool.js';
 import {gmailWorkspaceEnabled} from './gmailWorkspaceAccess.js';
+import {classifyGmailRequestError, classifyGmailSyncError, GmailSyncError} from './gmailSyncErrors.js';
 import {classifyPreparedMessage, type MessageType} from './messageClassifier.js';
 
 const gmailScopes = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/userinfo.email'];
@@ -251,7 +252,7 @@ export async function disconnectGmail(workspaceId: string) {
   await disableGmailConnections();
 }
 
-function hasGmailCredentials(connection: PlatformConnectionRecord | null): connection is PlatformConnectionRecord {
+function hasGmailCredentials(connection: PlatformConnectionRecord | null) {
   return Boolean(connection?.refreshToken || (connection?.accessToken &&
     (!gmailWorkspaceEnabled || (connection.expiryDate ?? 0) > Date.now())));
 }
@@ -278,9 +279,13 @@ async function getAuthorizedGmailContext(connectionId?: string) {
   const connection = connectionId ? await getPlatformConnectionById(connectionId) : await getPlatformConnection('Gmail', undefined, gmailWorkspaceEnabled);
   const config = getGmailConfigStatus();
   if (!config.configured) {
+    if (gmailWorkspaceEnabled) throw new GmailSyncError('not_configured', 503);
     throw new Error('Gmail OAuth environment variables are not configured');
   }
-  if (!hasGmailCredentials(connection)) {
+  if (!connection || !hasGmailCredentials(connection)) {
+    if (gmailWorkspaceEnabled) {
+      throw new GmailSyncError(connection?.accessToken ? 'expired_without_refresh' : 'not_connected', 409);
+    }
     throw new Error('Gmail is not connected');
   }
 
@@ -403,10 +408,22 @@ function gmailPollQuery() {
   return process.env.GMAIL_POLL_QUERY ?? 'newer_than:30d';
 }
 
+async function gmailSyncRequest<T>(request: () => Promise<T>) {
+  try {
+    return await request();
+  } catch (error) {
+    if (gmailWorkspaceEnabled) throw classifyGmailRequestError(error);
+    throw error;
+  }
+}
+
 export async function pollGmailMessages(connectionId?: string, continuePrevious = false) {
   const {gmail, connection} = await getAuthorizedGmailContext(connectionId);
   const lock = await pool.query("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired", [`gmail-sync:${connection.id}`]);
-  if (!lock.rows[0]?.acquired) throw new Error('Gmail sync is already running');
+  if (!lock.rows[0]?.acquired) {
+    if (gmailWorkspaceEnabled) throw new GmailSyncError('sync_busy', 409);
+    throw new Error('Gmail sync is already running');
+  }
   const maxResults = Number(process.env.GMAIL_POLL_MAX_RESULTS ?? 10);
   const query = gmailPollQuery();
   let pageToken = gmailWorkspaceEnabled && continuePrevious && connection.gmailSyncCursor?.query === query
@@ -414,30 +431,31 @@ export async function pollGmailMessages(connectionId?: string, continuePrevious 
   const listPage = () => gmail.users.messages.list({
     userId: 'me', maxResults: Number.isFinite(maxResults) ? maxResults : 10, q: query, pageToken,
   });
-  const list = await listPage().catch(error => {
+  const list = await gmailSyncRequest(() => listPage().catch(error => {
     // Gmail can invalidate a saved page token while the mailbox changes.
     if (!pageToken || error?.response?.status !== 400) throw error;
     pageToken = undefined;
     return listPage();
-  });
+  }));
   const imported = [];
   const skipped: Array<{gmailMessageId: string; messageId?: string; category: string; reason: string}> = [];
   const failed: Array<{gmailMessageId: string; reason: string}> = [];
   let emptyCount = 0;
 
   for (const item of list.data.messages ?? []) {
-    if (!item.id) {
+    const gmailMessageId = item.id;
+    if (!gmailMessageId) {
       continue;
     }
 
-    const existingMessage = await findMessageByGmailMessageId(item.id, connection.id);
+    const existingMessage = await findMessageByGmailMessageId(gmailMessageId, connection.id);
     if (existingMessage) {
-      skipped.push({gmailMessageId: item.id, messageId: existingMessage.id, category: 'duplicate', reason: '已匯入過，略過重複 Gmail message id'});
+      skipped.push({gmailMessageId, messageId: existingMessage.id, category: 'duplicate', reason: '已匯入過，略過重複 Gmail message id'});
       continue;
     }
 
     try {
-      const message = await gmail.users.messages.get({userId: 'me', id: item.id, format: 'full'});
+      const message = await gmailSyncRequest(() => gmail.users.messages.get({userId: 'me', id: gmailMessageId, format: 'full'}));
       const headers = message.data.payload?.headers ?? [];
       const from = headerValue(headers, 'from') || 'Unknown Sender';
       const subject = headerValue(headers, 'subject');
@@ -452,28 +470,28 @@ export async function pollGmailMessages(connectionId?: string, continuePrevious 
 
       const learnedRule = await findSenderEmailExclusionRule('Gmail', senderEmail);
       if (learnedRule) {
-        await persistSkipped({connectionId: connection.id, gmailMessageId: item.id, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`, source: 'sender_rule'});
-        skipped.push({gmailMessageId: item.id, category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`});
+        await persistSkipped({connectionId: connection.id, gmailMessageId, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`, source: 'sender_rule'});
+        skipped.push({gmailMessageId, category: 'learned_exclusion', reason: `符合使用者排除規則：${learnedRule.reason}`});
         continue;
       }
 
       const triage = triageGmailMessage({from, subject, text});
       if (!triage.shouldImport) {
-        await persistSkipped({connectionId: connection.id, gmailMessageId: item.id, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: triage.category, reason: triage.reason, source: 'gmail_triage'});
-        skipped.push({gmailMessageId: item.id, category: triage.category, reason: triage.reason});
+        await persistSkipped({connectionId: connection.id, gmailMessageId, gmailThreadId: message.data.threadId ?? null, connectionScope: connection.accountEmail, sender: from, subject, snippet: message.data.snippet ?? snippetFromText(text), category: triage.category, reason: triage.reason, source: 'gmail_triage'});
+        skipped.push({gmailMessageId, category: triage.category, reason: triage.reason});
         continue;
       }
 
       const saveMessage = () => importMessage({
           platform: 'Gmail', connectionId: connection.id,
-          ...(gmailWorkspaceEnabled && {externalMessageId: item.id}),
+          ...(gmailWorkspaceEnabled && {externalMessageId: gmailMessageId}),
           senderId: senderEmail,
           senderName: inferCustomerName({from, senderName: parseSenderName(from), senderEmail, subject, text}),
           text,
           timestamp: message.data.internalDate ? new Date(Number(message.data.internalDate)).toISOString() : undefined,
           threadId: message.data.threadId ?? undefined,
           rawPayload: {
-            gmailMessageId: item.id,
+            gmailMessageId,
             threadId: message.data.threadId ?? null,
             subject,
             originalSenderName: parseSenderName(from),
@@ -490,7 +508,13 @@ export async function pollGmailMessages(connectionId?: string, continuePrevious 
         });
       imported.push(await (gmailWorkspaceEnabled ? withDatabaseTransaction(saveMessage) : saveMessage()));
     } catch (error) {
-      failed.push({gmailMessageId: item.id, reason: !gmailWorkspaceEnabled && error instanceof Error ? error.message : 'Failed to import Gmail message'});
+      if (gmailWorkspaceEnabled) {
+        const failure = classifyGmailSyncError(error);
+        // A deleted Gmail message is an individual failure. Authorization and database failures stop the batch.
+        if ((error instanceof GmailSyncError && failure.upstreamStatus !== 404) ||
+          failure.code === 'database_permission' || failure.code === 'database_error') throw failure;
+      }
+      failed.push({gmailMessageId, reason: !gmailWorkspaceEnabled && error instanceof Error ? error.message : 'Failed to import Gmail message'});
     }
   }
 

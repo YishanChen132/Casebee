@@ -160,7 +160,7 @@ async function request<T>(path: string): Promise<T> {
   return payload.data;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, readError?: (response: Response) => Promise<Error>): Promise<T> {
   if (usesSyntheticWorkspace) return syntheticRequest((fixtures) => fixtures.demoPost<T>(path, body));
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'POST',
@@ -171,6 +171,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
   notifyAuthExpired(response);
   if (!response.ok) {
+    if (readError) throw await readError(response);
     throw new Error(`API request failed: ${response.status}`);
   }
 
@@ -324,6 +325,15 @@ export function connectLine(input: {channelId: string; channelSecret: string; ac
   return post<{id: string; channelId: string; botUserId: string}>('/api/integrations/line/connections', input);
 }
 
+async function readGmailSyncError(response: Response) {
+  const payload = await response.json().catch(() => null) as {error?: {code?: unknown; message?: unknown}} | null;
+  const {code, message} = payload?.error ?? {};
+  if (typeof code === 'string' && /^[a-z_]{1,32}$/.test(code) && typeof message === 'string') {
+    return new Error(`${message} (${code})`);
+  }
+  return new Error('Gmail 同步失敗。請重新檢查連線後重試。');
+}
+
 export function pollGmail(continuePrevious = false) {
   return post<{
     checkedCount: number;
@@ -333,7 +343,7 @@ export function pollGmail(continuePrevious = false) {
     failedCount: number;
     hasMore?: boolean;
     skipped: Array<{category: string}>;
-  }>('/api/integrations/gmail/poll', continuePrevious ? {continue: true} : {});
+  }>('/api/integrations/gmail/poll', continuePrevious ? {continue: true} : {}, readGmailSyncError);
 }
 
 export function getSkippedGmailMessages(status: 'pending' | 'restored' | 'all' = 'pending') {

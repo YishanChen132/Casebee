@@ -134,8 +134,8 @@ export function SettingsPlatformConnections() {
       for (const item of skipped) categories.set(item.category, (categories.get(item.category) ?? 0) + 1);
       const summary = Array.from(categories, ([category, count]) => `${category} ${count}`).join('、');
       setGmailFeedback({message: `同步結果：掃描 ${checkedCount} 則、匯入 ${importedCount} 則、略過 ${skippedCount} 則${summary ? `（${summary}）` : ''}、空內容 ${emptyCount} 則、失敗 ${failedCount} 則。`, error: failedCount > 0});
-    } catch {
-      setGmailFeedback({message: 'Gmail 同步失敗。請重新檢查連線後重試。', error: true});
+    } catch (error) {
+      setGmailFeedback({message: error instanceof Error ? error.message : 'Gmail 同步失敗。請重新檢查連線後重試。', error: true});
     } finally {
       await refreshConnections();
       setGmailOperation(null);

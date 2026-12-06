@@ -470,6 +470,8 @@ Polls recent Gmail messages and imports them into the message-to-case pipeline.
 
 With hosted Gmail Workspace enabled, the response contains `checkedCount`, `importedCount`, `skippedCount`, `emptyCount`, `failedCount`, `hasMore`, and `skipped` categories. Send `{}` to start from the newest page or `{"continue":true}` to resume. A failed page retains its position for retry.
 
+Sync errors return a fixed `error.code`, such as `expired_without_refresh`, `refresh_rejected`, `gmail_api_disabled`, or `database_permission`. Provider responses and PostgreSQL errors are kept out of the response and sync log.
+
 Legacy response:
 
 ```json
