@@ -22,12 +22,13 @@ class FixtureOAuthClient {
   async getToken({code, codeVerifier}) {
     assert.match(codeVerifier, /^[A-Za-z0-9_-]{43}$/);
     if (this.clientId === 'fixture-login') return {tokens: {id_token: code}};
-    if (code === 'denied') throw new Error('synthetic provider error marker');
+    if (code === 'denied') throw Object.assign(new Error('synthetic provider error marker'), {response: {data: {error: 'invalid_grant'}}});
+    if (code === 'client-rejected') throw Object.assign(new Error('synthetic provider error marker'), {response: {data: {error: 'invalid_client'}}});
     return {tokens: {
       access_token: `fixture-access-${code}`,
-      refresh_token: `fixture-refresh-${code}`,
+      refresh_token: code === 'A' || code.startsWith('access-only-') ? undefined : `fixture-refresh-${code}`,
       expiry_date: Date.now() + 3_600_000,
-      scope: [readScope, emailScope].join(' '),
+      scope: code === 'scope-denied' ? emailScope : [readScope, emailScope].join(' '),
     }};
   }
 

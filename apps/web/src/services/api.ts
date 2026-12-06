@@ -313,7 +313,7 @@ export function disconnectGmail() {
 }
 
 export function getGmailStatus() {
-  return request<{configured: boolean; connected: boolean; lastError?: string | null; accountEmail: string | null; lastSyncedAt: string | null; redirectUri: string; autoPollEnabled: boolean; autoPollIntervalSeconds: number; hasMore?: boolean}>('/api/integrations/gmail/status');
+  return request<{configured: boolean; connected: boolean; connectionId?: string | null; lastError?: string | null; accountEmail: string | null; lastSyncedAt: string | null; redirectUri: string; autoPollEnabled: boolean; autoPollIntervalSeconds: number; hasMore?: boolean}>('/api/integrations/gmail/status');
 }
 
 export function getLineStatus() {

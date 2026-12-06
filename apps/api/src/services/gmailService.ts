@@ -1,11 +1,11 @@
 import {Buffer} from 'node:buffer';
 import {createHash, randomBytes} from 'node:crypto';
 import {google} from 'googleapis';
-import {CodeChallengeMethod} from 'google-auth-library';
+import {CodeChallengeMethod, type Credentials} from 'google-auth-library';
 import {findGmailSkippedMessageById, markGmailSkippedMessageError, markGmailSkippedMessageRestored, markGmailSkippedMessageRetry, upsertGmailSkippedMessage} from '../repositories/gmailSkippedMessagesRepository.js';
 import {findSenderEmailExclusionRule} from '../repositories/messageExclusionRulesRepository.js';
 import {createMessage, findLatestCaseIdByThreadId, findMessageByGmailMessageId} from '../repositories/messagesRepository.js';
-import {disableGmailConnections, getPlatformConnection, getPlatformConnectionById, markPlatformSynced, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
+import {disableGmailConnections, getPlatformConnection, getPlatformConnectionById, markPlatformSynced, upsertPlatformConnection, type PlatformConnectionRecord} from '../repositories/platformConnectionsRepository.js';
 import {clearGmailOAuthStates, saveIntegrationOAuthState, consumeIntegrationOAuthState, upsertIntegrationRoute} from '../repositories/integrationRepository.js';
 import {inferCustomerName} from './customerNameInference.js';
 import {normalizeEmailBody} from './emailBodyNormalizer.js';
@@ -187,35 +187,51 @@ export async function prepareGmailAuth(input: {userId: string; workspaceId: stri
   return {url: createGmailAuthUrl({state, codeChallenge}), state, codeVerifier};
 }
 
-export async function handleGmailCallback(input: {code: string; state: string; codeVerifier: string; userId: string; workspaceId: string}) {
-  if (!await consumeIntegrationOAuthState({state: input.state, provider: 'Gmail', userId: input.userId, workspaceId: input.workspaceId, codeVerifier: input.codeVerifier})) throw new Error('Invalid or expired Gmail authorization state');
+type GmailCallbackResult = 'connected' | 'invalid_state' | 'invalid_grant' | 'oauth_client_rejected' |
+  'token_exchange_failed' | 'gmail_scope_missing' | 'access_token_unusable' | 'account_lookup_failed' | 'connection_storage_failed';
+
+export async function handleGmailCallback(input: {code: string; state: string; codeVerifier: string; userId: string; workspaceId: string}): Promise<GmailCallbackResult> {
+  if (!await consumeIntegrationOAuthState({state: input.state, provider: 'Gmail', userId: input.userId, workspaceId: input.workspaceId, codeVerifier: input.codeVerifier})) return 'invalid_state';
   const oauth2Client = getOAuthClient();
-  const {tokens} = await oauth2Client.getToken({code: input.code, codeVerifier: input.codeVerifier});
-  if (gmailWorkspaceEnabled && (!tokens.access_token || !tokens.refresh_token || !tokens.scope?.split(' ').includes(gmailScopes[0]))) {
-    throw new Error('Gmail read access and offline authorization are required');
+  let tokens: Credentials;
+  try {
+    ({tokens} = await oauth2Client.getToken({code: input.code, codeVerifier: input.codeVerifier}));
+  } catch (error) {
+    const providerCode = (error as {response?: {data?: {error?: unknown}}} | null)?.response?.data?.error;
+    if (providerCode === 'invalid_grant') return 'invalid_grant';
+    if (providerCode === 'invalid_client' || providerCode === 'unauthorized_client' || providerCode === 'redirect_uri_mismatch') return 'oauth_client_rejected';
+    return 'token_exchange_failed';
+  }
+  if (gmailWorkspaceEnabled && !tokens.scope?.split(/\s+/).includes(gmailScopes[0])) return 'gmail_scope_missing';
+  // Google can omit a refresh token after initial consent. A bounded access token still supports manual sync.
+  if (gmailWorkspaceEnabled && (!tokens.access_token || (!tokens.refresh_token && !((tokens.expiry_date ?? 0) > Date.now())))) {
+    return 'access_token_unusable';
   }
   oauth2Client.setCredentials(tokens);
 
   const oauth2 = google.oauth2({auth: oauth2Client, version: 'v2'});
-  const profile = await oauth2.userinfo.get();
-
-  const subject = profile.data.id ?? profile.data.email ?? null;
-  if (!subject) throw new Error('Gmail account identity is unavailable');
-  return withDatabaseTransaction(async () => {
-    const connection = await upsertPlatformConnection({
-      platform: 'Gmail',
-      providerAccountSubject: subject,
-      accountEmail: profile.data.email ?? null,
-      accessToken: tokens.access_token ?? null,
-      refreshToken: tokens.refresh_token ?? null,
-      scope: tokens.scope ?? null,
-      tokenType: tokens.token_type ?? null,
-      expiryDate: tokens.expiry_date ?? null,
+  const profile = await oauth2.userinfo.get().catch(() => null);
+  const subject = profile?.data.id ?? profile?.data.email;
+  if (!profile || !subject) return 'account_lookup_failed';
+  try {
+    await withDatabaseTransaction(async () => {
+      const connection = await upsertPlatformConnection({
+        platform: 'Gmail',
+        providerAccountSubject: subject,
+        accountEmail: profile.data.email ?? null,
+        accessToken: tokens.access_token ?? null,
+        refreshToken: tokens.refresh_token ?? null,
+        scope: tokens.scope ?? null,
+        tokenType: tokens.token_type ?? null,
+        expiryDate: tokens.expiry_date ?? null,
+      });
+      if (gmailWorkspaceEnabled) await disableGmailConnections(connection.id);
+      else await upsertIntegrationRoute({connectionId: connection.id, provider: 'Gmail', externalAccountSubject: subject, workspaceId: input.workspaceId});
     });
-    if (gmailWorkspaceEnabled) await disableGmailConnections(connection.id);
-    else await upsertIntegrationRoute({connectionId: connection.id, provider: 'Gmail', externalAccountSubject: subject, workspaceId: input.workspaceId});
-    return connection;
-  });
+  } catch {
+    return 'connection_storage_failed';
+  }
+  return 'connected';
 }
 
 export class GmailOperationInProgress extends Error {}
@@ -235,15 +251,21 @@ export async function disconnectGmail(workspaceId: string) {
   await disableGmailConnections();
 }
 
+function hasGmailCredentials(connection: PlatformConnectionRecord | null): connection is PlatformConnectionRecord {
+  return Boolean(connection?.refreshToken || (connection?.accessToken &&
+    (!gmailWorkspaceEnabled || (connection.expiryDate ?? 0) > Date.now())));
+}
+
 export async function getGmailStatus() {
   const connection = await getPlatformConnection('Gmail', undefined, gmailWorkspaceEnabled);
   const config = getGmailConfigStatus();
   const autoPoll = getGmailAutoPollStatus();
   return {
     configured: config.configured,
-    connected: Boolean(connection?.refreshToken || connection?.accessToken),
+    connected: hasGmailCredentials(connection),
     connectionId: connection?.id ?? null,
-    lastError: connection?.lastError && gmailWorkspaceEnabled ? 'Gmail connection needs attention' : connection?.lastError ?? null,
+    lastError: gmailWorkspaceEnabled && connection && (!hasGmailCredentials(connection) || connection.lastError)
+      ? 'Gmail connection needs attention' : connection?.lastError ?? null,
     accountEmail: connection?.accountEmail ?? null,
     lastSyncedAt: connection?.lastSyncedAt ?? null,
     redirectUri: config.redirectUri,
@@ -258,11 +280,12 @@ async function getAuthorizedGmailContext(connectionId?: string) {
   if (!config.configured) {
     throw new Error('Gmail OAuth environment variables are not configured');
   }
-  if (!connection?.refreshToken && !connection?.accessToken) {
+  if (!hasGmailCredentials(connection)) {
     throw new Error('Gmail is not connected');
   }
 
   const oauth2Client = getOAuthClient();
+  if (gmailWorkspaceEnabled && !connection.refreshToken) oauth2Client.eagerRefreshThresholdMillis = 0;
   oauth2Client.setCredentials({
     access_token: connection.accessToken ?? undefined,
     refresh_token: connection.refreshToken ?? undefined,

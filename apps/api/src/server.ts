@@ -688,6 +688,20 @@ async function gmailAuth(request: Request, response: express.Response) {
   }
 }
 
+const gmailCallbackErrors = {
+  callback_mismatch: [400, '找不到相符的 Gmail 授權請求，請從設定重新開始。'],
+  invalid_state: [400, 'Gmail 授權請求已過期、已處理，或與目前工作區不符。請從設定重新開始。'],
+  invalid_grant: [400, 'Google 已拒絕或撤銷這次授權，請從設定重新開始。'],
+  oauth_client_rejected: [503, 'Google 拒絕 Gmail OAuth 用戶端，請通知管理者。'],
+  token_exchange_failed: [503, '目前無法完成 Google 授權，請稍後再試。'],
+  gmail_scope_missing: [400, '請重新授權並在 Google 同意 Gmail 讀取權限。'],
+  access_token_unusable: [400, 'Google 未提供有效的 Gmail 授權，請從設定重新開始。'],
+  account_lookup_failed: [503, '無法確認 Gmail 帳號，請重新授權。'],
+  connection_storage_failed: [503, '目前無法儲存 Gmail 連線，請通知管理者。'],
+  workspace_busy: [409, '此工作區正在處理另一筆 Gmail 操作，請稍後再試。'],
+  workspace_transaction_failed: [503, '目前無法驗證 Gmail 工作區，請通知管理者。'],
+} as const;
+
 app.get('/api/integrations/gmail/callback', async (request, response) => {
   const code = typeof request.query.code === 'string' ? request.query.code : '';
   const state = typeof request.query.state === 'string' ? request.query.state : '';
@@ -695,18 +709,27 @@ app.get('/api/integrations/gmail/callback', async (request, response) => {
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.type('text');
-  response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'})]);
-  if (!request.auth || !code || !state || cookies.casebee_gmail_state !== state || !cookies.casebee_gmail_verifier) {
-    response.status(400).send('Missing Gmail authorization code');
+  const fail = (reason: keyof typeof gmailCallbackErrors) => {
+    const [status, message] = gmailCallbackErrors[reason];
+    console.warn('Gmail OAuth callback:', reason);
+    response.status(status).send(`${message} (${reason})`);
+  };
+  const stateMatches = Boolean(state && cookies.casebee_gmail_state === state);
+  if (stateMatches) {
+    response.setHeader('Set-Cookie', [createCookie('casebee_gmail_state', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'}), createCookie('casebee_gmail_verifier', '', {maxAge: 0, httpOnly: true, sameSite: 'Lax'})]);
+  }
+  if (!request.auth || !code || !stateMatches || !cookies.casebee_gmail_verifier) {
+    fail('callback_mismatch');
     return;
   }
 
   try {
     const {id: userId, workspaceId} = request.auth;
-    await gmailWrite(request, () => handleGmailCallback({code, state, codeVerifier: cookies.casebee_gmail_verifier, userId, workspaceId}));
-    response.send('Gmail 已連接。請關閉此頁並回到 CaseBee。');
-  } catch {
-    response.status(400).send('Gmail authorization could not be verified.');
+    const result = await gmailWrite(request, () => handleGmailCallback({code, state, codeVerifier: cookies.casebee_gmail_verifier, userId, workspaceId}));
+    if (result === 'connected') response.send('Gmail 已連接。請關閉此頁並回到 CaseBee。');
+    else fail(result);
+  } catch (error) {
+    fail(error instanceof GmailOperationInProgress ? 'workspace_busy' : 'workspace_transaction_failed');
   }
 });
 

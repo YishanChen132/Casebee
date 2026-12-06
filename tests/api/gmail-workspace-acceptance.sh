@@ -72,7 +72,8 @@ for attempt in $(seq 1 30); do
   if ! kill -0 "$server_pid" 2>/dev/null; then cat "$fixture_dir/api.log"; exit 1; fi
   sleep 1
 done
-env -i PATH="$PATH" FIXTURE_HTTP="http://127.0.0.1:$port" node tests/api/gmail-workspace-acceptance.mjs
+env -i PATH="$PATH" FIXTURE_HTTP="http://127.0.0.1:$port" FIXTURE_DB_PORT="$db_port" \
+  NODE_EXTRA_CA_CERTS="$fixture_dir/postgres.crt" node tests/api/gmail-workspace-acceptance.mjs
 if grep -Eq 'fixture-(access|refresh|page)-|synthetic provider error marker' "$fixture_dir/api.log"; then
   printf '%s\n' 'API log leaked provider details' >&2
   exit 1

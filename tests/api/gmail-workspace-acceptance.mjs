@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import pg from 'pg';
 
 const origin = process.env.FIXTURE_HTTP;
 assert.match(origin ?? '', /^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/);
+const fixtureDbPort = Number(process.env.FIXTURE_DB_PORT);
+assert.ok(Number.isInteger(fixtureDbPort) && fixtureDbPort > 1024 && fixtureDbPort < 65536);
+
+async function expireFixture(sql, value) {
+  const client = new pg.Client({
+    host: '127.0.0.1', port: fixtureDbPort, database: 'casebee_test_gmail', user: 'postgres',
+    ssl: {rejectUnauthorized: true, servername: 'localhost'},
+  });
+  try {
+    await client.connect();
+    const {rowCount} = await client.query(sql, [value]);
+    assert.equal(rowCount, 1);
+  } finally {
+    await client.end();
+  }
+}
 
 async function send(path, {session = new Map(), method = 'GET', csrf = false, body, status = 200} = {}) {
   const headers = {Accept: 'application/json', Cookie: Array.from(session, ([name, value]) => name + '=' + value).join('; ')};
@@ -61,15 +79,24 @@ await send('/api/auth/me', {session: unapprovedAccount, status: 401});
 
 await send(gmail + 'status', {status: 401});
 await post('auth', accountA, 403, false);
-await callback(accountA, await startConsent(accountA), 'denied', 400);
+const denied = await startConsent(accountA);
+const deniedCookies = new Map(accountA);
+assert.match(await callback(accountA, denied, 'denied', 400), /\(invalid_grant\)/);
+assert.match(await callback(deniedCookies, denied, 'A', 400), /\(invalid_state\)/);
+assert.match(await callback(accountA, await startConsent(accountA), 'client-rejected', 503), /\(oauth_client_rejected\)/);
+assert.match(await callback(accountA, await startConsent(accountA), 'scope-denied', 400), /\(gmail_scope_missing\)/);
+const expired = await startConsent(accountA);
+await expireFixture("UPDATE integration_oauth_states SET expires_at = now() - interval '1 second' WHERE state_hash = $1",
+  createHash('sha256').update(expired).digest('hex'));
+assert.match(await callback(accountA, expired, 'A', 400), /\(invalid_state\)/);
 const pending = await startConsent(accountA);
 const stolenState = new Map(accountB);
 stolenState.set('casebee_gmail_state', accountA.get('casebee_gmail_state'));
 stolenState.set('casebee_gmail_verifier', accountA.get('casebee_gmail_verifier'));
-await callback(stolenState, pending, 'B', 400);
+assert.match(await callback(stolenState, pending, 'B', 400), /\(invalid_state\)/);
 const replayCookies = new Map(accountA);
-await callback(accountA, pending, 'A');
-await callback(replayCookies, pending, 'A', 400);
+assert.match(await callback(accountA, pending, 'A'), /Gmail 已連接/);
+assert.match(await callback(replayCookies, pending, 'A', 400), /\(invalid_state\)/);
 assert.equal((await status(accountA)).accountEmail, 'A@example.test');
 assert.equal((await status(accountB)).connected, false);
 
@@ -104,6 +131,7 @@ for (const path of ['/api/cases', '/api/customers', '/api/messages']) {
 await send(casePath + '/details', {session: accountB, status: 404});
 await send(customerDetails, {session: accountB, status: 404});
 await callback(accountB, await startConsent(accountB), 'B');
+await callback(accountB, await startConsent(accountB), 'access-only-B');
 assert.equal((await post('poll', accountB)).importedCount, 1);
 assert.notEqual((await send('/api/cases', {session: accountB}))[0].id, cases[0].id);
 await send(casePath, {method: 'PATCH', session: accountB, csrf: true, body: {status: '進行中'}, status: 404});
@@ -125,6 +153,16 @@ assert.equal((await send('/api/messages', {session: accountA})).length, 2);
 assert.equal((await send('/api/messages', {session: accountB})).length, 1);
 assert.equal((await status(accountB)).hasMore, true);
 assert.equal((await post('poll', accountA)).importedCount, 0);
+
+const renewal = await startConsent(accountA);
+await expireFixture('UPDATE platform_connections SET expiry_date = 0 WHERE workspace_id = $1 AND disabled_at IS NULL',
+  userA.workspaceId);
+assert.equal((await status(accountA)).connected, false);
+await post('poll', accountA, 503);
+await send('/api/auth/logout', {session: accountA, method: 'POST', csrf: true});
+await login('A', accountA);
+assert.match(await callback(accountA, renewal, 'A'), /Gmail 已連接/);
+assert.equal((await status(accountA)).connected, true);
 
 await post('disconnect', accountA, 403, false);
 const beforeDisconnect = await startConsent(accountA);

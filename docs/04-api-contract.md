@@ -462,6 +462,8 @@ Requires:
 
 The hosted callback binds the OAuth state and PKCE verifier to the authenticated user and Workspace. It stores encrypted Gmail credentials in `platform_connections`. The status endpoint exposes connection information and `hasMore` without provider credentials or page tokens.
 
+A verified Gmail access token with a known expiry can be used for manual sync when Google omits the refresh token. An existing refresh token for the same Workspace and Gmail account is retained. An access-only connection requires authorization again after it expires. Callback failures return a fixed reason code, such as `invalid_state`, `invalid_grant` or `gmail_scope_missing`.
+
 ### `POST /api/integrations/gmail/poll`
 
 Polls recent Gmail messages and imports them into the message-to-case pipeline.

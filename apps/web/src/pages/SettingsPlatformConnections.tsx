@@ -226,7 +226,7 @@ export function SettingsPlatformConnections() {
             data-onboarding-target="gmail-connect" disabled={!gmail?.configured || Boolean(gmailOperation)} onClick={() => void authorizeGmail()}>
             {gmailOperation === 'authorizing' ? '正在開啟授權…' : gmail?.connected ? '重新授權 Gmail' : '連接 Gmail'}
           </Button>
-          {gmailWorkspaceEnabled && gmail?.connected ? <Button variant="secondary" type="button" disabled={Boolean(gmailOperation)} onClick={() => void disconnectGmailAccount()}>
+          {gmailWorkspaceEnabled && gmail?.connectionId ? <Button variant="secondary" type="button" disabled={Boolean(gmailOperation)} onClick={() => void disconnectGmailAccount()}>
             {gmailOperation === 'disconnecting' ? '正在解除連線…' : '解除 Gmail 連線'}
           </Button> : null}
         </div>
