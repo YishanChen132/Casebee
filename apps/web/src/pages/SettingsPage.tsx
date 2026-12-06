@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {RagExample, RuleScheduleStatus} from '@casebee/shared';
-import {getMessageExclusionRules, getRagExamples, getRuleStatus, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type AuthUser, type MessageExclusionRule} from '../services/api';
+import {authRequired, getMessageExclusionRules, getRagExamples, getRuleStatus, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, runRules, updateMessageExclusionRule, type AuthUser, type MessageExclusionRule} from '../services/api';
 import {SettingsReferenceCases} from './SettingsReferenceCases';
 import {SettingsPlatformConnections} from './SettingsPlatformConnections';
 import {Button} from '../components/ui/Button';
@@ -21,7 +21,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide, accou
   };
 }) {
   const [ruleRunStatus, setRuleRunStatus] = useState('尚未執行');
-  const [ruleStatus, setRuleStatus] = useState<RuleScheduleStatus | null>(null);
+  const [ruleStatus, setRuleStatus] = useState<RuleScheduleStatus | null>();
   const [ragExamples, setRagExamples] = useState<RagExample[]>([]);
   const [ragLoadState, setRagLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const ragRequest = useRef(0);
@@ -54,7 +54,7 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide, accou
   const handleRunRules = async () => {
     try {
       const result = await runRules();
-      setRuleRunStatus(`已檢查 ${result.checkedCount} 個需追蹤案件，新增 ${result.createdCount} 則未回覆提醒，門檻 ${result.thresholdHours} 小時。`);
+      setRuleRunStatus(`已檢查 ${result.checkedCount} 個需追蹤案件，新增 ${result.createdCount} 則未回覆逾時提醒。`);
       const status = await getRuleStatus();
       setRuleStatus(status);
     } catch (error) {
@@ -78,6 +78,10 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide, accou
   ];
   if (onOpenGuide) sections.push(['guide', '使用教學']);
   if (account) sections.push(['account', '帳號']);
+  const canRunReplyCheck = !authRequired && !usesSyntheticWorkspace;
+  const replyCheckMode = usesSyntheticWorkspace ? '預先產生的示範提醒' : canRunReplyCheck ? '手動檢查' : '尚未開放檢查';
+  const replyThreshold = ruleStatus ? `距最後一則訊息滿 ${ruleStatus.thresholdHours} 小時`
+    : ruleStatus === null ? '無法讀取提醒門檻' : '讀取提醒門檻中…';
 
   return (
     <div className="page-stack">
@@ -97,27 +101,31 @@ export function SettingsPage({activeSection, onSectionChange, onOpenGuide, accou
         <article className="page-card system-health-card">
           <h2>系統健康總覽</h2>
           <div className="health-grid">
-            <div><span>提醒規則</span><strong>{usesSyntheticWorkspace ? '使用預先生成' : ruleStatus ? `${ruleStatus.mode} / ${ruleStatus.thresholdHours}h` : '讀取中'}</strong></div>
+            <div><span>未回覆逾時提醒</span><strong>{replyCheckMode}</strong><span>{replyThreshold}</span></div>
             <div><span>RAG 案例</span><strong>{ragExamples.filter((item) => item.isActive).length} 啟用</strong></div>
           </div>
         </article>
         <SettingsPlatformConnections />
         <article className="page-card knowledge-card settings-section settings-section--rules">
           <h2>提醒規則</h2>
-          <p>可手動執行規則檢查，產生未回覆逾時提醒。預設門檻由 `REPLY_OVERDUE_HOURS` 控制。</p>
+          <p>檢查需追蹤的案件時，如果距最後一則訊息已達門檻，且沒有未處理的同類提醒，系統就會新增提醒。</p>
           <div className="knowledge-list">
             <div>
-              <strong>未回覆逾時</strong>
-              <span>{ruleRunStatus}</span>
+              <strong>未回覆逾時提醒</strong>
+              <span>{replyThreshold}</span>
             </div>
             <div>
-              <strong>目前排程</strong>
-              <span>{ruleStatus ? `${ruleStatus.mode === 'manual' ? '手動執行' : ruleStatus.mode}・門檻 ${ruleStatus.thresholdHours} 小時・下次執行 ${ruleStatus.nextRunAt ? new Date(ruleStatus.nextRunAt).toLocaleString('zh-TW') : '尚未設定'}` : '讀取中'}</span>
+              <strong>{replyCheckMode}</strong>
+              <span>{usesSyntheticWorkspace ? '目前顯示示範提醒。'
+                : canRunReplyCheck ? '沒有自動排程。請點選下方按鈕立即檢查。'
+                : '此工作區沒有未回覆逾時的自動排程，也未開放手動檢查。'}</span>
+              {gmailWorkspaceEnabled ? <span>同步 Gmail 時仍會檢查缺少資料、交期風險等案件提醒。</span> : null}
             </div>
           </div>
-          <div className="integration-actions integration-actions--left">
-            {gmailWorkspaceEnabled ? <span className="status-pill">同步時檢查規則</span> : !usesSyntheticWorkspace ? <button type="button" onClick={handleRunRules}>執行規則檢查</button> : <span className="status-pill">使用預先生成提醒</span>}
-          </div>
+          {canRunReplyCheck ? <div className="integration-actions integration-actions--left">
+            <button type="button" onClick={handleRunRules}>檢查未回覆逾時</button>
+            <p role="status">{ruleRunStatus}</p>
+          </div> : null}
         </article>
         <article className="page-card knowledge-card settings-section settings-section--exclusions">
           <h2>寄件者排除規則</h2>

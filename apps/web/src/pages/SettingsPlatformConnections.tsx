@@ -4,10 +4,11 @@ import {Button} from '../components/ui/Button';
 import {connectLine, disconnectGmail, getGmailAuthUrl, getGmailStatus, getLineStatus, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail} from '../services/api';
 
 type GmailStatus = Awaited<ReturnType<typeof getGmailStatus>>;
-type Status = 'loading' | 'unconfigured' | 'pending' | 'connecting' | 'connected' | 'error';
+type Status = 'unavailable' | 'loading' | 'unconfigured' | 'pending' | 'connecting' | 'connected' | 'error';
 type Feedback = {message: string; error?: boolean; unconfirmed?: boolean};
 
 const statusLabels = {
+  unavailable: '尚未開放',
   loading: '檢查中',
   unconfigured: '尚未設定',
   pending: '已設定，尚未授權',
@@ -22,7 +23,7 @@ const lineFields = [
   {name: 'accessToken', label: 'Channel Access Token', placeholder: '輸入 Access Token', type: 'password'},
 ] as const;
 
-function PlatformCard({name, status, description, children}: {name: string; status: Status; description: string; children: ReactNode}) {
+function PlatformCard({name, status, description, children}: {name: string; status: Status; description: string; children?: ReactNode}) {
   return <section className="platform-card" aria-label={name}>
     <header className="platform-card__header" data-onboarding-target={name === 'Gmail' ? 'gmail-status' : 'line-status'}>
       <h3>{name}</h3>
@@ -203,7 +204,7 @@ export function SettingsPlatformConnections() {
     </header>
     {usesSyntheticWorkspace ? <div className="settings-demo-integrations">
       <div className="settings-demo-integrations__row" data-onboarding-target="gmail-status"><strong>Gmail</strong><span>外部同步已停用</span></div>
-      <div className="settings-demo-integrations__row" data-onboarding-target="line-status"><strong>LINE</strong><span>外部收訊已停用</span></div>
+      <div className="settings-demo-integrations__row" data-onboarding-target="line-status"><strong>LINE</strong><span>{statusLabels.unavailable}</span></div>
       <div className="settings-demo-integrations__row"><strong>AI 與資料儲存</strong><span>使用預先生成的合成資料</span></div>
       <p>{workspacePreviewEnabled ? '已使用 Google 登入。Gmail 郵件授權與 LINE 收訊在登入體驗期間停用。'
         : '公開 Demo 不連接外部平台、不修改正式設定，也不提供 OAuth、密鑰或環境管理操作。'}</p>
@@ -232,7 +233,8 @@ export function SettingsPlatformConnections() {
         </div>
         <OperationFeedback feedback={gmailFeedback} />
       </PlatformCard>
-      {gmailWorkspaceEnabled ? <div className="settings-demo-integrations__row" data-onboarding-target="line-status"><strong>LINE</strong><span>目前未開放</span></div> : <PlatformCard name="LINE" status={lineBusy ? 'connecting' : lineStatus} description={lineDescription}>
+      {gmailWorkspaceEnabled ? <PlatformCard name="LINE" status="unavailable" description="此工作區目前無法連接 LINE 或接收 LINE 訊息。" />
+        : <PlatformCard name="LINE" status={lineBusy ? 'connecting' : lineStatus} description={lineDescription}>
         {line?.connectionId ? <dl className="platform-details">
           <div><dt>上次處理 Webhook</dt><dd>{line.lastProcessedAt ? new Date(line.lastProcessedAt).toLocaleString('zh-TW') : '尚無紀錄'}</dd></div>
           <div><dt>事件處理</dt><dd>待處理 {line.pendingCount}・失敗 {line.failedCount}</dd></div>

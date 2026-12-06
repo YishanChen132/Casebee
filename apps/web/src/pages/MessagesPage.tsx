@@ -143,6 +143,7 @@ const exclusionSourceLabels: Record<string, string> = {
 };
 
 const alertTypeLabels: Record<string, string> = {
+  reply_overdue: '未回覆逾時提醒',
   missing_fields: '缺少資料',
   risk: '風險提醒',
   conflict: '資料衝突',
