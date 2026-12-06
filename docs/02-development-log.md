@@ -1,5 +1,9 @@
 # Development Log
 
+## LINE Official Account onboarding
+
+- Restored the LINE guide in first-use onboarding and Settings when the hosted LINE Workspace is enabled. The guide walks through the Official Account, channel credentials, webhook verification and a test message.
+
 ## 2026-12-06 - LINE Workspace
 
 - Added opt-in signed LINE text delivery to the existing authenticated Workspace. Official Account routing uses the bot user ID, and receipt deduplication and message import reuse the existing inbox and case pipeline.

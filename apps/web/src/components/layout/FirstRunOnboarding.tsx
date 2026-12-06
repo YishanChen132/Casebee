@@ -2,7 +2,7 @@ import {useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react';
 import type {NavigateToPage, NavigationTarget} from '../../App';
 import {Button} from '../ui/Button';
 import type {PageId} from './AppShell';
-import {gmailWorkspaceEnabled, workspacePreviewEnabled} from '../../services/api';
+import {gmailWorkspaceEnabled, lineWorkspaceEnabled, workspacePreviewEnabled} from '../../services/api';
 
 const anchor = (name: string) => `[data-onboarding-target="${name}"]`;
 
@@ -39,23 +39,47 @@ const platformGuides: Record<'Gmail' | 'LINE', GuideStep[]> = {
   ],
   LINE: [
     {
-      title: '在 LINE 官方後台開啟 Messaging API',
-      description: '到 LINE Official Account Manager 選擇官方帳號，從「設定 → Messaging API」啟用並找到對應頻道。',
+      title: '準備 LINE 官方帳號',
+      description: 'CaseBee 接收的是送到 LINE 官方帳號的訊息。你可以用個人 LINE 登入 LINE 官方帳號管理後台，但個人聊天室無法串接。已有官方帳號就選擇它，沒有的話請先建立。',
       targets: [anchor('line-status')],
-      source: {label: 'LINE 官方帳號後台', url: 'https://manager.line.biz/'},
+      source: {label: 'LINE 官方帳號管理後台', url: 'https://manager.line.biz/'},
+    },
+    {
+      title: '由管理員啟用訊息整合',
+      description: '請官方帳號管理員到 LINE Official Account Manager 的「設定 → Messaging API」啟用訊息整合，LINE 會建立對應的頻道。若已啟用，請沿用原本的頻道。',
+      targets: [anchor('line-status')],
+      source: {label: 'LINE 官方啟用教學', url: 'https://developers.line.biz/en/docs/messaging-api/getting-started/'},
     },
     {
       title: '取得同一頻道的三項憑證',
-      description: '到 LINE Developers Console 的 Basic settings 找 Channel ID 和 Channel Secret，並到 Messaging API 取得 Channel Access Token。三項資料都要來自同一頻道。',
+      description: '請頻道管理員在 LINE Developers Console 選擇該頻道。「Basic settings（基本設定）」有 Channel ID（頻道編號）和 Channel Secret（頻道密鑰）。在「Messaging API」下方取得或發行長效 Channel Access Token（存取權杖）。三項都要來自同一頻道。',
       targets: [anchor('line-credentials')],
-      source: {label: 'LINE 官方憑證說明', url: 'https://developers.line.biz/en/docs/messaging-api/building-bot/'},
+      source: {label: '開啟 LINE Developers Console', url: 'https://developers.line.biz/console/'},
     },
     {
-      title: '在 CaseBee 驗證 LINE 連線',
-      description: '點「操作平台設定」後，把三項憑證填入原有表單並驗證。要接收即時訊息，再到 LINE 設定並驗證管理者提供的 HTTPS Webhook。',
+      title: '在 CaseBee 儲存憑證',
+      description: '回到 CaseBee，在「設定 → 平台連接 → LINE」填入三項憑證，按「儲存 LINE 憑證」。只在此表單輸入密鑰與權杖。「待驗證」表示已儲存，還要完成下一步才會開始收訊。',
       targets: [anchor('line-verify')],
       action: anchor('line-credentials'),
-      source: {label: 'LINE 官方 Webhook 說明', url: 'https://developers.line.biz/en/docs/messaging-api/building-bot/'},
+    },
+    {
+      title: '設定 LINE 的訊息通知網址',
+      description: '複製 CaseBee 的 LINE 區塊顯示的回呼網址（Webhook URL）。請頻道管理員到 LINE Developers Console 的「Messaging API → Webhook settings」，把它貼到「Webhook URL」並儲存。這是 LINE 將新訊息送給 CaseBee 的地址。若已有網址，請先確認原服務是否仍在使用。',
+      targets: [anchor('line-webhook-url')],
+      action: anchor('line-webhook-url'),
+      source: {label: 'LINE 官方回呼設定說明', url: 'https://developers.line.biz/en/docs/messaging-api/building-bot/'},
+    },
+    {
+      title: '驗證後確認「已連接」',
+      description: '請頻道管理員在 LINE 按「Verify（驗證）」。驗證成功後，仍要開啟「Use webhook（使用 Webhook）」才能收訊。回 CaseBee 按「重新檢查連線」。收到 LINE 的有效驗證後才會顯示「已連接」。若仍待驗證，請核對網址和同一頻道的 Channel Secret。',
+      targets: [anchor('line-status')],
+      action: anchor('refresh-connection'),
+      source: {label: 'LINE 官方驗證說明', url: 'https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/'},
+    },
+    {
+      title: '傳一則新訊息試收',
+      description: '用手機將官方帳號加為好友，傳送一則新文字訊息。在 CaseBee 開啟「訊息整合」，選「LINE」查看。CaseBee 只會接收啟用後送到官方帳號的新訊息，歷史聊天不會匯入。',
+      targets: [anchor('line-status')],
     },
   ],
 };
@@ -67,9 +91,13 @@ const previewPlatformDescriptions = {
     '完成授權後，可在平台設定確認授權帳號與連線狀態。此處顯示的是停用中的示範平台。',
   ],
   LINE: [
-    '正式串接會從 LINE 官方帳號後台開啟 Messaging API。登入體驗只展示設定位置。',
-    '正式設定需要同一頻道的 Channel ID、Channel Secret 和 Access Token。請勿在體驗版輸入任何憑證。',
-    '正式上線時需在平台設定驗證 Bot，並在 LINE 後台設定 HTTPS Webhook。此體驗期間維持停用。',
+    '正式串接時，請先準備 LINE 官方帳號。這裡只展示教學步驟。',
+    '正式串接時，由官方帳號管理員在 LINE 後台啟用訊息整合。',
+    '正式設定需要同一頻道的三項憑證。請勿在體驗版輸入任何憑證。',
+    '正式設定會在 CaseBee 的平台連接頁儲存憑證，再進行驗證。',
+    '正式設定需由頻道管理員在 LINE 填入訊息通知網址。',
+    '收到 LINE 的正式驗證後才會顯示已連接。體驗版維持停用。',
+    '正式連線後，可在訊息整合查看官方帳號收到的新訊息。',
   ],
 };
 
@@ -196,6 +224,7 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
     const area = step?.action ? findTargets([step.action])[0] : undefined;
     const control = area?.matches('input, button') ? area : area?.querySelector<HTMLElement>('input, button');
     if (control && !control.matches(':disabled')) control.focus();
+    else if (area?.hasAttribute('tabindex')) area.focus();
     else resume.current?.focus({preventScroll: true});
   }, [paused, step]);
 
@@ -344,14 +373,14 @@ export function FirstRunOnboarding({userId, replay, activePage, onNavigate}: {
         <h2 id="onboarding-title" tabIndex={-1} ref={heading}>{title}</h2>
         {progress.kind === 'choose' ? <>
           <p>{workspacePreviewEnabled ? '這個工作區使用合成示範資料。你可以先了解 Gmail／LINE 如何連接，或直接開始工作區導覽。'
-            : gmailWorkspaceEnabled ? '連接 Gmail 後，可手動同步郵件至私人工作區。你也可以先開始工作區導覽。'
+            : gmailWorkspaceEnabled && !lineWorkspaceEnabled ? '連接 Gmail 後，可手動同步郵件至私人工作區。你也可以先開始工作區導覽。'
             : 'CaseBee 將 Gmail 郵件和 LINE 官方帳號的訊息集中到工作區。你想先連接哪一個平台？'}</p>
           <Button className="onboarding-panel__start" type="button" onClick={startTour}>稍後連接，開始導覽</Button>
           <div className="onboarding-platforms">
             <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'Gmail', index: 0})}>
               <strong>Gmail</strong><span>授權讀取郵件</span>
             </button>
-            {!gmailWorkspaceEnabled ? <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'LINE', index: 0})}>
+            {(!gmailWorkspaceEnabled || lineWorkspaceEnabled) ? <button type="button" className="onboarding-platform" onClick={() => go({kind: 'platform', platform: 'LINE', index: 0})}>
               <strong>LINE</strong><span>串接官方帳號</span>
             </button> : null}
           </div>

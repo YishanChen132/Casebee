@@ -175,7 +175,7 @@ export function SettingsPlatformConnections() {
       });
       setLineCredentials(emptyCredentials);
       await refreshConnections();
-      setLineFeedback({message: '已儲存。請到 LINE Developers Console 驗證 Webhook，再回來重新檢查連線。'});
+      setLineFeedback({message: '已儲存，待驗證。請到 LINE Developers Console 驗證回呼網址，再回來重新檢查連線。'});
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       const message = code === 'LINE_CHANNEL_ALREADY_REGISTERED' ? '此 LINE 官方帳號已綁定其他工作區。'
@@ -215,8 +215,8 @@ export function SettingsPlatformConnections() {
     : '同步已授權帳號的郵件至訊息整合。';
   const lineDescription = lineStatus === 'error' ? '無法讀取 LINE 狀態，請重新檢查連線。'
     : lineStatus === 'connected' ? '透過 Webhook 接收新文字訊息，可在訊息整合查看。'
-    : line?.configured ? '已儲存頻道憑證，等待 LINE 傳送有效簽章。若驗證失敗，請核對 Webhook URL 和 Channel Secret。'
-    : '填寫 LINE Official Account 的 Messaging API 頻道憑證。';
+    : line?.configured ? '已儲存頻道憑證，等待 LINE 驗證回呼網址。若驗證失敗，請核對回呼網址和 Channel Secret。'
+    : '填寫 LINE 官方帳號的頻道憑證，即可設定新訊息接收。';
 
   return <article className="page-card integration-card settings-section settings-section--platform">
     <header className="platform-section__header">
@@ -258,7 +258,7 @@ export function SettingsPlatformConnections() {
       </PlatformCard>
       {!lineAvailable ? <PlatformCard name="LINE" status="unavailable" description="此工作區目前無法連接 LINE 或接收 LINE 訊息。" />
         : <PlatformCard name="LINE" status={lineBusy ? 'connecting' : lineStatus} description={lineDescription}>
-        {lineWorkspaceEnabled ? <p className="line-connection-form__hint">在 LINE Developers Console 的 Messaging API 設定貼上 Webhook URL <strong className="line-webhook-url">{window.location.origin}/api/webhooks/line</strong>，按 Verify，然後啟用 Use webhook 與 Webhook redelivery。</p> : null}
+        {lineWorkspaceEnabled ? <p className="line-connection-form__hint" data-onboarding-target="line-webhook-url" tabIndex={-1}>LINE 回呼網址（Webhook URL，用來接收新訊息） <strong className="line-webhook-url">{window.location.origin}/api/webhooks/line</strong>。請頻道管理員在 <a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">LINE Developers Console</a> 的 Messaging API 貼上網址並儲存，按「Verify（驗證）」，再開啟「Use webhook（使用 Webhook）」與「Webhook redelivery（重送）」。</p> : null}
         {line?.connectionId ? <dl className="platform-details">
           <div><dt>上次處理 Webhook</dt><dd>{line.lastProcessedAt ? new Date(line.lastProcessedAt).toLocaleString('zh-TW') : '尚無紀錄'}</dd></div>
           <div><dt>事件處理</dt><dd>待處理 {line.pendingCount}・失敗 {line.failedCount}</dd></div>
