@@ -1,12 +1,10 @@
 import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
 import type {LineIntegrationStatus, MessageEvent} from '@casebee/shared';
-import {pool, withDatabaseTransaction} from '../db/pool.js';
+import {pool, runWorkspaceTransaction, withDatabaseTransaction} from '../db/pool.js';
 import {findLatestCaseIdByThreadId, createMessage} from '../repositories/messagesRepository.js';
-import {findLineConnection, findOrCreateLineCustomer, lineThreadId, pendingLineEventIds, persistLineWebhook, persistLineWebhookForConnection} from '../repositories/lineRepository.js';
-import {activateIntegrationRoute, findIntegrationRoute, upsertIntegrationRoute} from '../repositories/integrationRepository.js';
+import {disableWorkspaceLineConnection, findLineConnection, findOrCreateLineCustomer, lineThreadId, lockLineConnection, lookupLineWebhookRoute, pendingLineEventIds, persistLineWebhook, persistLineWebhookForConnection, updateLineWebhookRoute, workspaceLineInbox} from '../repositories/lineRepository.js';
 import {getPlatformConnectionById, getPlatformConnection, upsertPlatformConnection} from '../repositories/platformConnectionsRepository.js';
 import {decryptSecret} from './secretCrypto.js';
-import {runWorkspaceTransaction} from '../db/pool.js';
 import {preprocessEmail} from './emailPreprocessor.js';
 import {classifyPreparedMessage} from './messageClassifier.js';
 import {importMessage} from './messageImportService.js';
@@ -74,32 +72,113 @@ export async function acceptLineWebhook(rawBody: Buffer, signature: string | und
   return persistLineWebhook(config.channelId, events);
 }
 
+const lineBotUserId = /^U[0-9a-f]{32}$/;
+
+function requireWorkspaceSignature(route: Awaited<ReturnType<typeof lookupLineWebhookRoute>>, rawBody: Buffer, signature: string | undefined) {
+  if (!route || !verifyLineSignature(rawBody, signature, decryptSecret(route.channel_secret_encrypted) ?? '')) {
+    throw new LineWebhookError(401, 'INVALID_LINE_SIGNATURE');
+  }
+  return route;
+}
+
 export async function acceptWorkspaceLineWebhook(rawBody: Buffer, signature: string | undefined) {
-  let envelope: any;
+  if (!signature || !/^[A-Za-z0-9+/]{43}=$/.test(signature)) {
+    throw new LineWebhookError(401, 'INVALID_LINE_SIGNATURE');
+  }
+  let envelope;
   try {envelope = JSON.parse(rawBody.toString('utf8'));} catch {throw new LineWebhookError(400, 'INVALID_LINE_JSON');}
-  const destination = typeof envelope?.destination === 'string' ? envelope.destination : '';
-  if (!destination) throw new LineWebhookError(400, 'LINE_DESTINATION_REQUIRED');
-  const route = await findIntegrationRoute('LINE', destination, true);
-  if (!route?.channelSecretEncrypted) throw new LineWebhookError(401, 'UNKNOWN_LINE_DESTINATION');
-  if (!verifyLineSignature(rawBody, signature, decryptSecret(route.channelSecretEncrypted) ?? '')) throw new LineWebhookError(401, 'INVALID_LINE_SIGNATURE');
+  const destination = envelope?.destination;
+  if (typeof destination !== 'string' || !lineBotUserId.test(destination)) throw new LineWebhookError(400, 'LINE_DESTINATION_REQUIRED');
+  const route = requireWorkspaceSignature(await lookupLineWebhookRoute(destination), rawBody, signature);
+
+  async function inCurrentConnection<T>(work: () => Promise<T>) {
+    return runWorkspaceTransaction(route.workspace_id, async () => {
+      await lockLineConnection(`line-destination:${destination}`);
+      const current = requireWorkspaceSignature(await lookupLineWebhookRoute(destination), rawBody, signature);
+      if (current.connection_id !== route.connection_id || current.workspace_id !== route.workspace_id) {
+        throw new LineWebhookError(401, 'INVALID_LINE_SIGNATURE');
+      }
+      return work();
+    });
+  }
+
   if (!Array.isArray(envelope.events) || envelope.events.length > 100) throw new LineWebhookError(400, 'INVALID_LINE_ENVELOPE');
-  const events = envelope.events.map((event: unknown) => normalizeLineEvent(event));
-  return runWorkspaceTransaction(route.workspaceId, async () => {
-    const receipt = await persistLineWebhookForConnection(route.connectionId, events);
-    await activateIntegrationRoute(route.connectionId);
-    return receipt;
+  const events: NormalizedLineEvent[] = envelope.events.map(normalizeLineEvent);
+  const receipt = await inCurrentConnection(async () => {
+    if (!await updateLineWebhookRoute(route.connection_id, destination, 'verify')) {
+      throw new LineWebhookError(401, 'INVALID_LINE_SIGNATURE');
+    }
+    return persistLineWebhookForConnection(route.connection_id, events);
   });
+
+  // Commit the signed receipt first. A failed import can be recovered on redelivery.
+  if (events.length) {
+    const retryNeeded = await inCurrentConnection(async () => {
+      const pending = await workspaceLineInbox(route.connection_id);
+      let retry = pending.length > 100;
+      for (const event of pending.slice(0, 100)) {
+        const status = event.ready ? await processLineEvent(event.id, undefined, route.connection_id) : 'deferred';
+        if (status !== 'processed' && status !== 'skipped') retry = true;
+      }
+      return retry;
+    });
+    if (retryNeeded) throw new LineWebhookError(503, 'LINE_IMPORT_RETRY');
+  }
+  const {receivedCount, acceptedCount, duplicateCount} = receipt;
+  return {receivedCount, acceptedCount, duplicateCount};
+}
+
+async function verifyLineChannel(channelId: string, accessToken: string) {
+  // Console-issued long-lived tokens and short-lived tokens share this verification endpoint.
+  try {
+    const token = await fetch('https://api.line.me/v2/oauth/verify', {
+      method: 'POST', body: new URLSearchParams({access_token: accessToken}), redirect: 'error', signal: AbortSignal.timeout(8000),
+    });
+    if (!token.ok) throw new LineWebhookError(token.status === 429 || token.status >= 500 ? 503 : 400, 'LINE_TOKEN_VERIFICATION_FAILED');
+    if ((await token.json()).client_id !== channelId) throw new LineWebhookError(400, 'LINE_CHANNEL_TOKEN_MISMATCH');
+    const response = await fetch('https://api.line.me/v2/bot/info', {
+      headers: {Authorization: `Bearer ${accessToken}`}, redirect: 'error', signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new LineWebhookError(response.status === 401 || response.status === 403 ? 400 : 503, 'LINE_BOT_VERIFICATION_FAILED');
+    const {userId} = await response.json();
+    if (typeof userId !== 'string' || !lineBotUserId.test(userId)) throw new LineWebhookError(503, 'LINE_BOT_VERIFICATION_FAILED');
+    return userId;
+  } catch (error) {
+    if (error instanceof LineWebhookError) throw error;
+    throw new LineWebhookError(503, 'LINE_PROVIDER_UNAVAILABLE');
+  }
 }
 
 export async function registerLineConnection(input: {workspaceId: string; channelId: string; channelSecret: string; accessToken: string}) {
-  const response = await fetch('https://api.line.me/v2/bot/info', {headers: {Authorization: `Bearer ${input.accessToken}`}, signal: AbortSignal.timeout(8000)});
-  if (!response.ok) throw new Error('LINE access token could not be verified');
-  const info = await response.json() as {userId?: string};
-  if (!info.userId) throw new Error('LINE bot identity could not be verified');
-  return withDatabaseTransaction(async () => {
-    const connection = await upsertPlatformConnection({platform: 'LINE', providerAccountSubject: input.channelId, accessToken: input.accessToken, channelSecret: input.channelSecret, accountEmail: info.userId});
-    await upsertIntegrationRoute({connectionId: connection.id, provider: 'LINE', externalAccountSubject: input.channelId, workspaceId: input.workspaceId, channelSecret: input.channelSecret, active: false});
-    return {id: connection.id, channelId: input.channelId, botUserId: info.userId};
+  const botUserId = await verifyLineChannel(input.channelId, input.accessToken);
+  return runWorkspaceTransaction(input.workspaceId, async () => {
+    await lockLineConnection(`line-workspace:${input.workspaceId}`);
+    await lockLineConnection(`line-destination:${botUserId}`);
+    const existing = await getPlatformConnection('LINE', undefined, true);
+    if (existing && (existing.providerAccountSubject !== input.channelId || existing.accountEmail !== botUserId)) {
+      throw new LineWebhookError(409, 'LINE_DISCONNECT_EXISTING_FIRST');
+    }
+    const connection = await upsertPlatformConnection({
+      platform: 'LINE', providerAccountSubject: input.channelId, accessToken: input.accessToken,
+      channelSecret: input.channelSecret, accountEmail: botUserId,
+    });
+    if (!await updateLineWebhookRoute(connection.id, botUserId, 'register')) {
+      throw new LineWebhookError(409, 'LINE_CHANNEL_ALREADY_REGISTERED');
+    }
+    return {id: connection.id, channelId: input.channelId};
+  });
+}
+
+export async function disconnectLineConnection(workspaceId: string) {
+  await runWorkspaceTransaction(workspaceId, async () => {
+    await lockLineConnection(`line-workspace:${workspaceId}`);
+    const connection = await getPlatformConnection('LINE', undefined, true);
+    if (!connection?.accountEmail || !connection.providerAccountSubject) return;
+    await lockLineConnection(`line-destination:${connection.accountEmail}`);
+    if (!await updateLineWebhookRoute(connection.id, connection.accountEmail, 'disconnect')) {
+      throw new LineWebhookError(503, 'LINE_DISCONNECT_UNAVAILABLE');
+    }
+    await disableWorkspaceLineConnection(connection.id);
   });
 }
 
@@ -118,11 +197,11 @@ export async function getLineDisplayName(userId: string, config: LineConfig, sou
 
 const nonCaseTypes = new Set(['system_notification', 'calendar_invite', 'newsletter', 'announcement']);
 
-export async function processLineEvent(eventId: string, config: LineConfig) {
+export async function processLineEvent(eventId: string, config?: LineConfig, workspaceConnectionId?: string) {
+  const connectionId = workspaceConnectionId ?? (config && await findLineConnection(config.channelId));
+  if (!connectionId) return 'unavailable';
   try {
     return await withDatabaseTransaction(async () => {
-      const connectionId = await findLineConnection(config.channelId);
-      if (!connectionId) return 'unavailable';
       // One account is intentionally serialized; all repositories share this transaction.
       const lock = await pool.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired', [`line-mvp:${connectionId}`]);
       if (!lock.rows[0].acquired) return 'busy';
@@ -137,7 +216,7 @@ export async function processLineEvent(eventId: string, config: LineConfig) {
       const classification = classifyPreparedMessage(preprocessEmail(event.text_content));
       const existingCaseId = await findLatestCaseIdByThreadId(threadId, {connectionId, platform: 'LINE'});
       const isCase = !nonCaseTypes.has(classification.type) && (classification.type !== 'unknown' || Boolean(existingCaseId));
-      const senderName = await getLineDisplayName(event.sender_id, config, {type: event.conversation_type, conversationId: event.external_conversation_id});
+      const senderName = config ? await getLineDisplayName(event.sender_id, config, {type: event.conversation_type, conversationId: event.external_conversation_id}) : 'LINE 聯絡人';
       const origin: Pick<MessageEvent, 'connectionId' | 'externalMessageId' | 'externalEventId' | 'conversationType' | 'externalConversationId'> = {
         connectionId, externalMessageId: event.external_message_id, externalEventId: event.external_event_id,
         conversationType: event.conversation_type, externalConversationId: event.external_conversation_id,
@@ -162,8 +241,7 @@ export async function processLineEvent(eventId: string, config: LineConfig) {
     // Never persist provider responses, tokens or mail contents in operational error text.
     await pool.query(`UPDATE line_webhook_events SET status='failed',attempts=attempts+1,last_error='processing_failed',
       next_attempt_at=now()+make_interval(secs=>LEAST(300,5*(attempts+1))),updated_at=now()
-      WHERE id=$1 AND connection_id=(SELECT id FROM platform_connections WHERE platform='LINE' AND external_account_id=$2)
-      AND status IN ('received','failed')`, [eventId, config.channelId]);
+      WHERE id=$1 AND connection_id=$2 AND status IN ('received','failed')`, [eventId, connectionId]);
     return 'failed';
   }
 }
@@ -179,22 +257,23 @@ export async function processPendingLineEvents(config = getLineConfig(), limit =
 
 export async function processPendingLineEventsForConnection(connectionId: string, config?: LineConfig, limit = 20) {
   const selected = await getPlatformConnectionById(connectionId);
-  if (!selected || selected.platform !== 'LINE' || !selected.providerAccountSubject || !selected.channelSecret) return [];
+  if (!selected || selected.platform !== 'LINE' || !selected.providerAccountSubject || !selected.channelSecret || selected.disabledAt) return [];
   const resolved: LineConfig = {channelId: selected.providerAccountSubject, channelSecret: selected.channelSecret, accessToken: selected.accessToken ?? undefined};
   const ids = await pendingLineEventIds(connectionId, Math.max(1, Math.min(100, limit)));
   const results = [];
-  for (const eventId of ids) results.push({eventId, status: await processLineEvent(eventId, resolved)});
+  for (const eventId of ids) results.push({eventId, status: await processLineEvent(eventId, resolved, connectionId)});
   return results;
 }
 
 export async function getLineStatus(workspaceId?: string): Promise<LineIntegrationStatus> {
   if (workspaceId) {
-    const connection = await getPlatformConnection('LINE');
+    const connection = await getPlatformConnection('LINE', undefined, true);
     if (!connection) return {configured: false, channelId: null, connectionId: null, profileLookupConfigured: false, lastProcessedAt: null, pendingCount: 0, failedCount: 0};
     const status = await pool.query(`SELECT MAX(updated_at) FILTER (WHERE status='processed') AS last_processed,
       COUNT(*) FILTER (WHERE status='received')::int AS pending,COUNT(*) FILTER (WHERE status='failed')::int AS failed
       FROM line_webhook_events WHERE connection_id=$1`, [connection.id]);
-    return {configured: true, channelId: connection.providerAccountSubject, connectionId: connection.id, profileLookupConfigured: Boolean(connection.accessToken), lastProcessedAt: status.rows[0].last_processed?.toISOString() ?? null, pendingCount: status.rows[0].pending, failedCount: status.rows[0].failed};
+    const route = connection.accountEmail ? await lookupLineWebhookRoute(connection.accountEmail) : undefined;
+    return {configured: true, webhookVerified: route?.connection_id === connection.id && route.active, channelId: connection.providerAccountSubject, connectionId: connection.id, profileLookupConfigured: Boolean(connection.accessToken), lastProcessedAt: status.rows[0].last_processed?.toISOString() ?? null, pendingCount: status.rows[0].pending, failedCount: status.rows[0].failed};
   }
   const channelId = process.env.LINE_CHANNEL_ID?.trim() || null;
   const configured = Boolean(channelId && process.env.LINE_CHANNEL_SECRET?.trim());

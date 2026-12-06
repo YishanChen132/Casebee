@@ -1,5 +1,10 @@
 # Development Log
 
+## 2026-12-06 - LINE Workspace
+
+- Added opt-in signed LINE text delivery to the existing authenticated Workspace. Official Account routing uses the bot user ID, and receipt deduplication and message import reuse the existing inbox and case pipeline.
+- Settings verifies credentials against the LINE channel, waits for a signed Webhook before showing a connection, and clears credentials on disconnect. The runtime role uses narrowly scoped routing functions from Migration 013.
+
 ## 2026-12-05 - Private Gmail Workspace
 
 - Added an opt-in hosted mode for Gmail OAuth, manual sync, and the existing case workflow. It uses the existing Session, CSRF, and RLS controls. The frontend build keeps real Workspace data separate from the synthetic preview.

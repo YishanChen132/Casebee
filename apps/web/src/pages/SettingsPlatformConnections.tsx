@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import type {LineIntegrationStatus} from '@casebee/shared';
 import {Button} from '../components/ui/Button';
-import {connectLine, disconnectGmail, getGmailAuthUrl, getGmailStatus, getLineStatus, gmailWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail} from '../services/api';
+import {connectLine, disconnectGmail, disconnectLine, getGmailAuthUrl, getGmailStatus, getLineStatus, gmailWorkspaceEnabled, lineWorkspaceEnabled, usesSyntheticWorkspace, workspacePreviewEnabled, pollGmail} from '../services/api';
 
 type GmailStatus = Awaited<ReturnType<typeof getGmailStatus>>;
 type Status = 'unavailable' | 'loading' | 'unconfigured' | 'pending' | 'connecting' | 'connected' | 'error';
@@ -16,6 +16,7 @@ const statusLabels = {
   connected: '已連接',
   error: '連線異常',
 };
+const lineAvailable = !gmailWorkspaceEnabled || lineWorkspaceEnabled;
 const emptyCredentials = {channelId: '', channelSecret: '', accessToken: ''};
 const lineFields = [
   {name: 'channelId', label: 'Channel ID', placeholder: '輸入 Channel ID', type: 'text'},
@@ -48,7 +49,7 @@ export function SettingsPlatformConnections() {
   const [gmailAwaitingConsent, setGmailAwaitingConsent] = useState(false);
   const [gmailFeedback, setGmailFeedback] = useState<Feedback | null>(null);
   const [lineCredentials, setLineCredentials] = useState(emptyCredentials);
-  const [lineBusy, setLineBusy] = useState(false);
+  const [lineBusy, setLineBusy] = useState<'saving' | 'disconnecting' | null>(null);
   const [lineFeedback, setLineFeedback] = useState<Feedback | null>(null);
   const checkSequence = useRef(0);
   const gmailAuthWindow = useRef<Window | null>(null);
@@ -56,7 +57,7 @@ export function SettingsPlatformConnections() {
   const refreshConnections = useCallback(async () => {
     const sequence = ++checkSequence.current;
     setChecking(true);
-    const [gmailStatus, lineStatus] = await Promise.allSettled([getGmailStatus(), gmailWorkspaceEnabled ? null : getLineStatus()]);
+    const [gmailStatus, lineStatus] = await Promise.allSettled([getGmailStatus(), lineAvailable ? getLineStatus() : null]);
     if (sequence !== checkSequence.current) return;
     setGmail(gmailStatus.status === 'fulfilled' ? gmailStatus.value : null);
     setLine(lineStatus.status === 'fulfilled' ? lineStatus.value : null);
@@ -164,7 +165,7 @@ export function SettingsPlatformConnections() {
   async function verifyLine(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!lineReady || lineBusy) return;
-    setLineBusy(true);
+    setLineBusy('saving');
     setLineFeedback(null);
     try {
       await connectLine({
@@ -174,26 +175,48 @@ export function SettingsPlatformConnections() {
       });
       setLineCredentials(emptyCredentials);
       await refreshConnections();
-      setLineFeedback({message: '已完成驗證請求。請查看上方的連線狀態。'});
-    } catch {
-      setLineFeedback({message: '無法驗證 LINE 頻道。請核對三項憑證，確認屬於同一頻道後重試。', error: true});
+      setLineFeedback({message: '已儲存。請到 LINE Developers Console 驗證 Webhook，再回來重新檢查連線。'});
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      const message = code === 'LINE_CHANNEL_ALREADY_REGISTERED' ? '此 LINE 官方帳號已綁定其他工作區。'
+        : code === 'LINE_DISCONNECT_EXISTING_FIRST' ? '請先解除目前的 LINE 連線，再連接另一個頻道。'
+        : code === 'LINE_PROVIDER_UNAVAILABLE' || code === 'LINE_CONNECTION_UNAVAILABLE' ? '目前無法儲存 LINE 連線，請稍後再試。'
+        : '無法驗證 LINE 頻道。請核對 Channel ID 與同一頻道的 Access Token。';
+      setLineCredentials(({channelId}) => ({...emptyCredentials, channelId}));
+      setLineFeedback({message, error: true});
     } finally {
-      setLineBusy(false);
+      setLineBusy(null);
+    }
+  }
+  async function disconnectLineAccount() {
+    if (lineBusy) return;
+    setLineBusy('disconnecting');
+    setLineFeedback(null);
+    try {
+      await disconnectLine();
+      setLineCredentials(emptyCredentials);
+      await refreshConnections();
+      setLineFeedback({message: '已解除 LINE 連線。CaseBee 已停止接收新訊息，已匯入的資料會保留。'});
+    } catch {
+      setLineFeedback({message: '目前無法解除 LINE 連線，請稍後再試。', error: true});
+    } finally {
+      setLineBusy(null);
     }
   }
 
   const gmailStatus: Status = gmail === undefined ? 'loading' : !gmail || gmail.lastError || (gmail.connected && !gmail.configured)
     ? 'error' : !gmail.configured ? 'unconfigured' : gmail.connected ? 'connected' : 'pending';
   const lineStatus: Status = line === undefined ? 'loading' : !line ? 'error'
-    : !line.configured ? 'unconfigured' : line.connectionId ? 'connected' : 'pending';
+    : !line.configured ? 'unconfigured' : lineWorkspaceEnabled ? line.webhookVerified ? 'connected' : 'pending' : line.connectionId ? 'connected' : 'pending';
   const gmailDescription = gmailStatus === 'unconfigured' ? '請由管理者完成 Gmail OAuth 設定，再連接 Gmail。'
     : gmailStatus === 'pending' ? '請使用 Google 帳號完成授權，之後即可同步郵件。'
     : gmailStatus === 'error' ? (!gmail ? '無法讀取 Gmail 狀態，請重新檢查連線。'
       : !gmail.configured ? 'Gmail OAuth 設定已不可用，請由管理者確認。' : 'Gmail 回報連線錯誤，請嘗試重新授權。')
     : '同步已授權帳號的郵件至訊息整合。';
   const lineDescription = lineStatus === 'error' ? '無法讀取 LINE 狀態，請重新檢查連線。'
-    : lineStatus === 'connected' ? '已登記的 LINE 頻道。即時收訊請以下方 Webhook 處理紀錄確認。'
-    : '填寫 Messaging API 頻道憑證，用於驗證 Bot 身分。';
+    : lineStatus === 'connected' ? '透過 Webhook 接收新文字訊息，可在訊息整合查看。'
+    : line?.configured ? '已儲存頻道憑證，等待 LINE 傳送有效簽章。若驗證失敗，請核對 Webhook URL 和 Channel Secret。'
+    : '填寫 LINE Official Account 的 Messaging API 頻道憑證。';
 
   return <article className="page-card integration-card settings-section settings-section--platform">
     <header className="platform-section__header">
@@ -233,8 +256,9 @@ export function SettingsPlatformConnections() {
         </div>
         <OperationFeedback feedback={gmailFeedback} />
       </PlatformCard>
-      {gmailWorkspaceEnabled ? <PlatformCard name="LINE" status="unavailable" description="此工作區目前無法連接 LINE 或接收 LINE 訊息。" />
+      {!lineAvailable ? <PlatformCard name="LINE" status="unavailable" description="此工作區目前無法連接 LINE 或接收 LINE 訊息。" />
         : <PlatformCard name="LINE" status={lineBusy ? 'connecting' : lineStatus} description={lineDescription}>
+        {lineWorkspaceEnabled ? <p className="line-connection-form__hint">在 LINE Developers Console 的 Messaging API 設定貼上 Webhook URL <strong className="line-webhook-url">{window.location.origin}/api/webhooks/line</strong>，按 Verify，然後啟用 Use webhook 與 Webhook redelivery。</p> : null}
         {line?.connectionId ? <dl className="platform-details">
           <div><dt>上次處理 Webhook</dt><dd>{line.lastProcessedAt ? new Date(line.lastProcessedAt).toLocaleString('zh-TW') : '尚無紀錄'}</dd></div>
           <div><dt>事件處理</dt><dd>待處理 {line.pendingCount}・失敗 {line.failedCount}</dd></div>
@@ -243,14 +267,17 @@ export function SettingsPlatformConnections() {
           {lineFields.map(({name, label, placeholder, type}) => <label key={name} data-onboarding-target="line-credentials">
             {label}
             <input required type={type} placeholder={placeholder} spellCheck={false} autoCapitalize="none" autoComplete="off"
-              value={lineCredentials[name]} disabled={lineBusy}
+              value={lineCredentials[name]} disabled={Boolean(lineBusy)}
               onChange={(event) => setLineCredentials((current) => ({...current, [name]: event.target.value}))} />
           </label>)}
           <p className="line-connection-form__hint">CaseBee 只在驗證時送出憑證。已儲存的密鑰不會顯示在此頁。</p>
           <div className="platform-actions">
-            <Button type="submit" data-onboarding-target="line-verify" disabled={!lineReady || lineBusy}>
-              {lineBusy ? '驗證中…' : lineStatus === 'connected' ? '驗證並更新 LINE' : '驗證並連接 LINE'}
+            <Button type="submit" data-onboarding-target="line-verify" disabled={!lineReady || Boolean(lineBusy)}>
+              {lineBusy === 'saving' ? '儲存中…' : line?.configured ? '更新 LINE 憑證' : '儲存 LINE 憑證'}
             </Button>
+            {lineWorkspaceEnabled && line?.connectionId ? <Button variant="secondary" type="button" disabled={Boolean(lineBusy)} onClick={() => void disconnectLineAccount()}>
+              {lineBusy === 'disconnecting' ? '正在解除連線…' : '解除 LINE 連線'}
+            </Button> : null}
           </div>
         </form>
         <OperationFeedback feedback={lineFeedback} />

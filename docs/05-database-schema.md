@@ -18,6 +18,12 @@ This document records database tables, fields, and migration notes.
 - `ai_review_items`
 - `ai_review_history`
 
+## LINE Workspace routing (013)
+
+`platform_connections` stores the Channel ID in `provider_account_subject`, the bot user ID in `account_email` and the secrets in the existing encrypted columns. The scoped `line_webhook_events` inbox uses uniqueness on the connection plus the external event or message ID. Both tables retain forced Workspace RLS. Migration 013 adds an inbox write check tying the referenced LINE connection and any imported message to the inbox row’s Workspace.
+
+The pre-session webhook locates an exact bot user ID via `lookup_line_webhook_route`. `update_line_webhook_route` checks the transaction's Workspace before reserving, verifying or disabling a route. The runtime role receives execute permission on these functions and has no direct access to the global routing table. Disconnect clears both copies of the encrypted secret. The route reservation remains so the same connection can resume with the same deduplication scope.
+
 ## Initial Migration
 
 File: `database/migrations/001_initial_schema.sql`

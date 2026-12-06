@@ -209,3 +209,98 @@ bash tests/api/gmail-workspace-acceptance.sh
 - **LINE 阻礙**：目前註冊把 Channel ID 寫進 integration route，webhook 以 `destination` 查找，而 LINE 送的是 bot user ID。現有合成測試直接準備能對上的 route，尚不能證明真實 Settings 註冊與收訊相通。保持 LINE 註冊、入口與 Worker 全部關閉。 [LINE 的 webhook destination 說明](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)
 - **Gmail 阻礙**：授權發布條件、真實信箱、撤銷、資料政策及 Worker 跟進均未驗收。登入可獨立先驗收。
 - **本機驗收**：以發布版本建置，從開發工作樹取用 `tests/api/workspace-isolation.mjs --production-layout --browser` 與相依的測試工具。使用一次性本機 PostgreSQL 驗證編譯後 Migration、正式模式 HTTP、Session／CSRF 及合成 Workspace 隔離。正式 TLS 代理與 Google 帳號操作由目標環境驗收。
+
+## LINE Workspace 文字訊息驗收
+
+沿用上方 Gmail Workspace 的限縮 API、Google Session、CSRF、Workspace RLS 及 `AI_PROVIDER=rule`。LINE Workspace 預設關閉。正式啟用前，由 Migration Owner 在已核准的資料庫用既有 runner 套用 013，再確認登入 Role 仍為 `NOSUPERUSER NOBYPASSRLS`。013 新增限定用途的路由函式，並讓既有 LINE 收件匣 Policy 阻擋關聯到其他 Workspace 的連線或訊息。套用時不回填既有資料。依序新增下列權限。維持路由表、排程表與 Migration Ledger 的直接存取關閉。
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON public.line_webhook_events TO casebee_app;
+GRANT USAGE ON SEQUENCE public.line_webhook_events_id_seq TO casebee_app;
+GRANT EXECUTE ON FUNCTION public.lookup_line_webhook_route(text) TO casebee_app;
+GRANT EXECUTE ON FUNCTION public.update_line_webhook_route(text, text, text) TO casebee_app;
+```
+
+- Render Runtime 設 `CASEBEE_LINE_WORKSPACE_ENABLED=true`。前端 Build 設 `VITE_LINE_WORKSPACE_ENABLED=true` 並重新建置。保留 `CASEBEE_GMAIL_WORKSPACE_ENABLED=true`、`VITE_GMAIL_WORKSPACE_ENABLED=true`、`CASEBEE_LOGIN_ONLY=true` 和既有 `CASEBEE_TOKEN_ENCRYPTION_KEY`。維持 `CASEBEE_LINE_ENABLED=false`、`LINE_WORKER_ENABLED=false`、`GMAIL_AUTO_POLL_ENABLED=false`、`CASEBEE_DATA_ACCESS_ENABLED=false`、`VITE_DATA_ACCESS_ENABLED=false`、`VITE_WORKSPACE_PREVIEW_ENABLED=false`。不用設定全域 LINE Channel ID、Secret 或 Token。
+- 在 CaseBee「設定 → 平台串接」填入 LINE Developers Console 上同一 Messaging API 頻道的 Channel ID、Channel Secret 與 Console 發行的 Channel Access Token。也支援 LINE 短效 token，其他 token 類型未納入。憑證加密儲存於所屬工作區。收到有效簽章才顯示已連接。
+- 確認官方帳號現有 Webhook 的用途後，在 LINE Developers Console → Messaging API 設定 `https://casebee.onrender.com/api/webhooks/line`，按 Verify，再開啟 Use webhook 和 Webhook redelivery。一個頻道使用一個 Webhook URL。先以隔離測試官方帳號驗證，再核准替換現有端點。空事件的 Verify 不會新增訊息。 [LINE Webhook 驗證](https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/) · [LINE 訊息與重送](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)
+- 驗收真實文字來訊、案件及 AI 協助、重送去重、第二工作區不可見、解除後拒絕及 Gmail 手動同步。CaseBee 解除連線會清除憑證、停止接收並保留既有案件與訊息。原工作區保留頻道綁定，跨工作區移轉需另外審核。若不再使用，管理員應在 LINE 端停用 Webhook，並視需要撤銷 Token。
+- 匯入重試依賴 LINE Webhook redelivery 及後續合法事件。LINE 重送有時限，免費主機冷啟動或大量事件可能延後匯入。上線前要實測冷啟動及 LINE Console 的錯誤統計。本階段支援文字來訊與既有 AI 規則，不呼叫 LINE 發訊 API、不抓取聊天歷史或附件。LINE 未提供 sender ID 的事件不進入案件流程。
+
+本機驗收沿用前文的隔離 PostgreSQL 與 Google 測試供應商，加上模擬 LINE 回應與已安裝的 Chromium：
+
+```sh
+VITE_GMAIL_WORKSPACE_ENABLED=true VITE_LINE_WORKSPACE_ENABLED=true npm run build
+CASEBEE_FIXTURE_LINE_WORKSPACE=true bash tests/api/gmail-workspace-acceptance.sh
+```
+
+### 核准後的正式上線順序
+
+1. 在 Neon 確認 `casebee / production / neondb`、可用復原時間與 001–012 Ledger。記錄應用前的 UTC 復原點。若復原窗不足，先安排由管理者保管的備份。先核准備份或復原方案，再變更資料庫。Neon Free 的歷史復原窗有限，依專案畫面確認。 [Neon 復原設定](https://neon.com/docs/introduction/branching)
+2. 已核准目標、精確 host 與 Owner 後，在本機候選提交的根目錄用正式編譯版 runner。先確認 Ledger 恰有 001–012 且沒有未知版本，runner 會比對這 12 份 checksum，僅執行缺少的 013。命令使用隱藏輸入的 Owner Direct URL，先於 Neon Console 核對為核准分支、`neondb_owner` 與 `sslmode=verify-full`。保留既有 Render API 密碼。
+
+   ```bash
+   (
+     set -e
+     set +x
+     IFS= read -rp '已核准的 Neon Direct Host: ' CASEBEE_NEON_APPROVED_HOST
+     IFS= read -rsp 'Neon Owner Direct URL: ' DATABASE_URL
+     printf '\n'
+     export CASEBEE_NEON_APPROVED_HOST DATABASE_URL NODE_ENV=production
+     node --input-type=module <<'JS'
+     import pg from 'pg';
+     let db;
+     try {
+       const url = new URL(process.env.DATABASE_URL);
+       if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+           url.hostname !== process.env.CASEBEE_NEON_APPROVED_HOST ||
+           !url.hostname.endsWith('.neon.tech') || url.hostname.split('.')[0].endsWith('-pooler') ||
+           !['', '5432'].includes(url.port) || url.username !== 'neondb_owner' ||
+           url.pathname !== '/neondb' || url.searchParams.getAll('sslmode').join(',') !== 'verify-full' ||
+           url.searchParams.has('ssl') || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+         throw new Error();
+       }
+       db = new pg.Client({connectionString: url.href});
+       await db.connect();
+       const {rows: [target]} = await db.query(`
+         SELECT current_user = 'neondb_owner' AND current_database() = 'neondb'
+           AND current_setting('server_version_num')::integer BETWEEN 160000 AND 169999
+           AND EXISTS (SELECT 1 FROM pg_stat_ssl WHERE pid=pg_backend_pid() AND ssl) AS verified
+       `);
+       const {rows: [ledger]} = await db.query(`
+         SELECT count(*) = 12 AND count(DISTINCT left(filename,3)) = 12
+           AND bool_and(left(filename,3) BETWEEN '001' AND '012') AS verified
+         FROM public.schema_migrations
+       `);
+       if (!target?.verified || !ledger?.verified) throw new Error();
+       console.log('Neon target, TLS, PostgreSQL 16, and Ledger 001–012 verified');
+     } catch {
+       console.error('Neon target or baseline Ledger could not be verified');
+       process.exitCode = 1;
+     } finally {
+       await db?.end().catch(() => undefined);
+     }
+   JS
+     npm run db:migrate:compiled --workspace @casebee/api
+   )
+   ```
+
+   Owner 在核對 013 後，以 `BEGIN`／`COMMIT` 包住上方四項 GRANT。讀取 `schema_migrations` 核對 013 checksum 與 001–012；查 `pg_class` 核對收件匣 RLS／FORCE，`pg_policies` 核對寫入條件，`pg_proc` 核對函式擁有者與 PUBLIC 撤銷。以 `casebee_app` 確認收件匣在無 Workspace context 時不可見，直接讀取路由表與寫 Ledger 皆被拒。以同一讀取範圍核對變更前後的既有資料。若已套用 013，先核對現況，再處理未完成的 GRANT，不重跑這段首次執行指令。
+   ```sql
+   SELECT filename, checksum, ran_at FROM public.schema_migrations ORDER BY filename;
+   SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid='public.line_webhook_events'::regclass;
+   SELECT policyname, qual, with_check FROM pg_policies WHERE schemaname='public' AND tablename='line_webhook_events';
+   SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname='casebee_app';
+   SELECT has_table_privilege('casebee_app','public.line_webhook_events','SELECT') AS inbox_read,
+          has_table_privilege('casebee_app','public.line_webhook_events','INSERT') AS inbox_insert,
+          has_table_privilege('casebee_app','public.line_webhook_events','UPDATE') AS inbox_update,
+          has_sequence_privilege('casebee_app','public.line_webhook_events_id_seq','USAGE') AS event_sequence,
+          has_function_privilege('casebee_app','public.lookup_line_webhook_route(text)','EXECUTE') AS route_lookup,
+          has_function_privilege('casebee_app','public.update_line_webhook_route(text,text,text)','EXECUTE') AS route_update,
+          has_table_privilege('casebee_app','public.integration_connection_routes','SELECT,INSERT,UPDATE,DELETE') AS route_table_access,
+          has_table_privilege('casebee_app','public.schema_migrations','INSERT,UPDATE,DELETE') AS ledger_write;
+   ```
+
+3. 在 Render Environment 以 **Save only** 儲存上述兩個 LINE 開關，確認 Build Command 不覆寫 Vite 變數。推送已核准 SHA 以同一輪 Build/Deploy 生效。確認 Render Deploys 顯示該 SHA 為 Live，`/healthz` 為 200；另驗證未登入的 LINE 設定 API 被拒，無簽章的測試 Webhook 被拒。 [Render 環境變數](https://render.com/docs/configure-environment-variables) · [Render 健康檢查](https://render.com/docs/health-checks)
+4. LINE 頻道管理員在 CaseBee 填寫憑證並在 LINE Developers Console 驗證 URL。先確認既有端點用途；只使用無衝突的 UAT 頻道。完成一次熱機及一次休眠後的實際 LINE 來訊，並驗證 Gmail 手動同步與兩個已獲授權的 Google／Gmail 帳號。先確認 UAT 帳號符合現有 CaseBee 登入設定。若 Gmail OAuth Client 仍為 Testing，須將需要測試 Gmail 的朋友加入該 Client 所屬專案的 Test users。朋友 UAT 僅需登入自己的 Workspace、連接獲准的平台並用測試訊息驗收。
+5. 若需回復，先停用或還原 LINE Console 的 Webhook。將前後端 LINE 開關設回 `false` 並重新建置部署，必要時回到 `e980d514`。保留已接收資料及 013；整庫復原會涉及部署後 Gmail 等寫入，須另外核准。 [Render 回復](https://render.com/docs/rollbacks)

@@ -43,6 +43,35 @@ export async function persistLineWebhookForConnection(connectionId: string, even
   return {connectionId, receivedCount: events.length, acceptedCount, duplicateCount: events.length - acceptedCount};
 }
 
+export async function lookupLineWebhookRoute(destination: string) {
+  const {rows: [route]} = await pool.query<{
+    connection_id: string; workspace_id: string; channel_secret_encrypted: string; active: boolean;
+  }>('SELECT * FROM public.lookup_line_webhook_route($1)', [destination]);
+  return route;
+}
+
+export async function updateLineWebhookRoute(connectionId: string, destination: string, operation: 'register' | 'verify' | 'disconnect') {
+  const {rows: [result]} = await pool.query<{updated: boolean}>(
+    'SELECT public.update_line_webhook_route($1, $2, $3) AS updated', [connectionId, destination, operation],
+  );
+  return result.updated;
+}
+
+export async function lockLineConnection(key: string) {
+  await pool.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
+}
+
+export async function disableWorkspaceLineConnection(connectionId: string) {
+  await pool.query(`UPDATE platform_connections SET access_token_encrypted=NULL, channel_secret_encrypted=NULL,
+    access_token=NULL, disabled_at=now(), updated_at=now() WHERE id=$1 AND platform='LINE'`, [connectionId]);
+}
+
+export async function workspaceLineInbox(connectionId: string) {
+  const {rows} = await pool.query<{id: string; ready: boolean}>(`SELECT id, next_attempt_at<=now() AS ready
+    FROM line_webhook_events WHERE connection_id=$1 AND status IN ('received','failed') ORDER BY id LIMIT 101`, [connectionId]);
+  return rows;
+}
+
 export async function findLineConnection(channelId: string) {
   const result = await pool.query("SELECT id FROM platform_connections WHERE platform='LINE' AND external_account_id=$1", [channelId]);
   return result.rows[0] ? String(result.rows[0].id) : null;

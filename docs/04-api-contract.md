@@ -637,18 +637,22 @@ Response:
 }
 ```
 
+### LINE Workspace connection
+
+- `GET /api/integrations/line/status` returns connection state and inbox counts for the current Workspace. `webhookVerified` becomes true on the first valid signed delivery, including an empty verification request.
+- `POST /api/integrations/line/connections` accepts `channelId`, `channelSecret` and `accessToken`. It verifies the access token's Channel ID and bot identity with LINE, then saves encrypted credentials. An existing binding in another Workspace or an attempt to change the active channel without disconnecting returns `409`.
+- `POST /api/integrations/line/disconnect` clears the current Workspace's active credentials and rejects subsequent delivery. Imported messages and cases stay in that Workspace.
+- Management routes require a session, and writes require CSRF. Credential secrets never appear in responses.
+
 ### `POST /api/webhooks/line`
 
-Accepts the raw JSON body signed by LINE in `X-Line-Signature`. In authenticated mode, `destination` selects the Workspace connection, the channel secret verifies the raw request, and accepted events are deduplicated and queued for processing. The webhook uses the LINE signature as authentication.
+Accepts the exact JSON bytes signed by LINE in `X-Line-Signature`. Hosted LINE Workspace is off by default. Its webhook uses `destination` (the Official Account's bot user ID) to look up a single route and verifies the signature before any write. Valid events are committed to the Workspace inbox before the shared message import transaction. Empty verification requests receive `200`.
 
-Malformed payloads return `400`. An unknown destination or invalid signature returns `401`. In hosted mode, LINE ingress is disabled by default. An explicitly disabled webhook, disabled authenticated private-data access, missing Workspace or platform schema protections, or an unavailable inbox returns `503`.
-
-Example response for an enabled connection:
+Malformed payloads return `400`. Unknown or disconnected destinations and invalid signatures return `401`. Disabled ingress, unavailable inbox and retryable import failures return `503`. A successful Workspace response returns only counts:
 
 ```json
 {
   "ok": true,
-  "connectionId": "connection-id",
   "receivedCount": 1,
   "acceptedCount": 1,
   "duplicateCount": 0

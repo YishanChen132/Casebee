@@ -251,6 +251,7 @@ export interface MessageEvent {
 }
 
 export interface LineIntegrationStatus {
+  webhookVerified?: boolean;
   configured: boolean;
   channelId: string | null;
   connectionId: string | null;

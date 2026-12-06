@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash, createHmac} from 'node:crypto';
 import pg from 'pg';
 
 const origin = process.env.FIXTURE_HTTP;
@@ -37,7 +37,7 @@ async function send(path, {session = new Map(), method = 'GET', csrf = false, bo
     else session.delete(name);
   }
   const result = await response.text();
-  assert.ok(!/fixture-(?:access|refresh|page)-|synthetic provider error marker/.test(result), 'Response leaked provider details');
+  assert.ok(!/fixture-(?:access|refresh|page|line-secret|line-token)-|synthetic provider error marker/.test(result), 'Response leaked provider details');
   assert.equal(response.status, status, path.split('?')[0]);
   if (errorCode) assert.equal(JSON.parse(result).error?.code, errorCode);
   return response.headers.get('content-type')?.includes('json') ? JSON.parse(result).data : result;
@@ -193,10 +193,140 @@ await send(gmail + 'poll', {session: accountA, method: 'POST', csrf: true, statu
 assert.equal((await send('/api/cases', {session: accountA}))[0].id, cases[0].id);
 assert.equal((await status(accountB)).connected, true);
 
-for (const path of ['/api/integrations/line/status', '/api/linking/cases/other']) {
+const lineEnabled = process.env.FIXTURE_LINE_WORKSPACE === 'true';
+for (const path of ['/api/linking/cases/other', ...(lineEnabled ? [] : ['/api/integrations/line/status'])]) {
   await send(path, {session: accountA, status: 503});
 }
-for (const path of ['/api/webhooks/line', '/api/demo/import', '/api/messages/import']) {
+for (const path of ['/api/demo/import', '/api/messages/import', ...(lineEnabled ? [] : ['/api/webhooks/line'])]) {
   await send(path, {session: accountA, method: 'POST', csrf: true, body: {}, status: 503});
 }
 console.log('Gmail Workspace HTTP scenario passed');
+
+if (lineEnabled) {
+  const line = '/api/integrations/line/';
+  const lineStatus = (session) => send(line + 'status', {session});
+  const linePost = (path, session, options = {}) => send(line + path, {session, method: 'POST', csrf: true, ...options});
+  const credentials = (account) => ({
+    channelId: account === 'A' ? '10001' : '10002',
+    channelSecret: 'fixture-line-secret-' + account,
+    accessToken: 'fixture-line-token-' + account,
+  });
+  const event = (id, messageId = id, sender = 'fixture-sender') => ({
+    webhookEventId: id, timestamp: Date.parse('2026-11-30T10:00:00Z'), type: 'message',
+    source: {type: 'user', userId: sender},
+    message: {id: messageId, type: 'text', text: '您好，我想委託品牌 Logo 設計，預算 NT$25000，交付 3 張設計圖，請提供報價。'},
+  });
+  async function webhook(destination, signer, events, expected, tamper = false) {
+    const raw = JSON.stringify({destination: 'U' + destination.toLowerCase().repeat(32), events}, null, 2);
+    const headers = {'Content-Type': 'application/json'};
+    if (signer) headers['X-Line-Signature'] = createHmac('sha256', credentials(signer).channelSecret).update(raw).digest('base64');
+    const response = await fetch(origin + '/api/webhooks/line', {
+      method: 'POST', body: raw + (tamper ? '\n' : ''), headers, signal: AbortSignal.timeout(12_000),
+    });
+    assert.equal(response.status, expected);
+    const result = await response.json();
+    assert.doesNotMatch(JSON.stringify(result), /connectionId|workspaceId|fixture-line-(secret|token)-/);
+    return result;
+  }
+  const lineMessages = async (session) => (await send('/api/messages', {session})).filter((message) => message.platform === 'LINE');
+
+  await send(line + 'status', {status: 401});
+  await linePost('connections', accountA, {status: 403, csrf: false, body: credentials('A')});
+  await linePost('connections', accountA, {status: 400, body: {...credentials('A'), channelId: '10002'}});
+  await linePost('connections', accountA, {status: 400, body: {...credentials('A'), accessToken: 'invalid'}});
+  assert.equal((await lineStatus(accountA)).configured, false);
+  assert.equal((await lineStatus(accountB)).configured, false);
+  const firstConnection = await linePost('connections', accountA, {status: 201, body: credentials('A')});
+  await linePost('connections', accountB, {status: 409, body: credentials('A')});
+  await updateFixture("UPDATE integration_connection_routes SET external_account_subject = '10001' WHERE connection_id = $1", firstConnection.id);
+  const repairedConnection = await linePost('connections', accountA, {status: 201, body: credentials('A')});
+  assert.equal(repairedConnection.id, firstConnection.id);
+  await linePost('connections', accountB, {status: 201, body: credentials('B')});
+  assert.equal((await lineStatus(accountA)).webhookVerified, false);
+  assert.equal((await lineStatus(accountB)).channelId, '10002');
+
+  await webhook('A', null, [event('same')], 401);
+  await webhook('A', 'B', [event('same')], 401);
+  await webhook('A', 'A', [event('same')], 401, true);
+  await webhook('C', 'A', [event('same')], 401);
+  assert.equal((await lineStatus(accountA)).webhookVerified, false);
+  assert.deepEqual(await lineMessages(accountA), []);
+  await webhook('A', 'A', [], 200);
+  assert.equal((await lineStatus(accountA)).webhookVerified, true);
+  assert.equal((await lineStatus(accountB)).webhookVerified, false);
+
+  // Simulate a rolled-back import after the webhook receipt was committed.
+  await updateFixture('REVOKE INSERT ON public.messages FROM casebee_app');
+  assert.equal((await webhook('A', 'A', [event('same')], 503)).error.message, 'LINE_IMPORT_RETRY');
+  await updateFixture('GRANT INSERT ON public.messages TO casebee_app');
+  assert.equal((await lineStatus(accountA)).failedCount, 1);
+  assert.equal((await webhook('A', 'A', [event('same'), event('second')], 200)).acceptedCount, 1);
+  assert.equal((await webhook('A', 'A', [event('same'), event('different-event', 'same')], 200)).duplicateCount, 2);
+  assert.deepEqual(await lineMessages(accountB), []);
+  await webhook('B', 'B', [event('same')], 200);
+  const [messagesA, messagesB] = await Promise.all([lineMessages(accountA), lineMessages(accountB)]);
+  assert.equal(messagesA.length, 2);
+  assert.equal(messagesB.length, 1);
+  assert.ok(messagesA.every((message) => message.caseId && message.caseId === messagesA[0].caseId));
+  assert.notEqual(messagesA[0].caseId, messagesB[0].caseId);
+  const lineCase = await send('/api/cases/' + messagesA[0].caseId + '/details', {session: accountA});
+  assert.ok(lineCase.aiExtractions.length);
+  await send('/api/cases/' + messagesA[0].caseId + '/details', {session: accountB, status: 404});
+
+  await linePost('disconnect', accountA, {csrf: false, status: 403});
+  await linePost('disconnect', accountA);
+  assert.equal((await lineStatus(accountA)).configured, false);
+  await webhook('A', 'A', [event('after-disconnect')], 401);
+  assert.deepEqual(await lineMessages(accountA), messagesA);
+  await webhook('B', 'B', [event('after-A-disconnect')], 200);
+  await linePost('disconnect', accountB);
+  await linePost('connections', accountB, {status: 409, body: credentials('A')});
+  await linePost('connections', accountA, {status: 201, body: credentials('A')});
+  assert.equal((await lineStatus(accountA)).webhookVerified, false);
+  await webhook('A', 'A', [event('after-reconnect')], 200);
+  await linePost('disconnect', accountA);
+  assert.equal((await status(accountB)).connected, true);
+  const {chromium, expect} = await import('@playwright/test');
+  const browser = await chromium.launch();
+  try {
+    for (const width of [390, 1280]) {
+      const context = await browser.newContext({viewport: {width, height: 850}, serviceWorkers: 'block'});
+      await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      await context.addCookies(Array.from(accountA, ([name, value]) => ({
+        name, value, domain: '127.0.0.1', path: '/', sameSite: 'Lax',
+        httpOnly: name !== 'casebee_csrf',
+      })));
+      await context.addInitScript((userId) => localStorage.setItem('casebee:onboarding-complete:v2:' + userId, 'true'), userA.id);
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.getByRole('button', {name: '設定', exact: true}).click();
+      const lineCard = page.getByRole('region', {name: 'LINE', exact: true});
+      const gmailCard = page.getByRole('region', {name: 'Gmail', exact: true});
+      await expect(lineCard).toContainText('尚未設定');
+      await expect(gmailCard.getByRole('button', {name: '連接 Gmail'})).toBeEnabled();
+      await expect(lineCard.getByRole('button', {name: '儲存 LINE 憑證'})).toBeDisabled();
+      await lineCard.getByLabel('Channel ID', {exact: true}).fill(credentials('A').channelId);
+      await lineCard.getByLabel('Channel Secret', {exact: true}).fill(credentials('A').channelSecret);
+      await lineCard.getByLabel('Channel Access Token', {exact: true}).fill('invalid');
+      await lineCard.getByRole('button', {name: '儲存 LINE 憑證'}).click();
+      await expect(lineCard.getByRole('alert')).toContainText('無法驗證 LINE 頻道');
+      await expect(lineCard.getByLabel('Channel Secret', {exact: true})).toHaveValue('');
+      await lineCard.getByLabel('Channel Secret', {exact: true}).fill(credentials('A').channelSecret);
+      await lineCard.getByLabel('Channel Access Token', {exact: true}).fill(credentials('A').accessToken);
+      await lineCard.getByRole('button', {name: '儲存 LINE 憑證'}).click();
+      await expect(lineCard).toContainText('已設定，待驗證');
+      await expect(lineCard.getByLabel('Channel Secret', {exact: true})).toHaveValue('');
+      await webhook('A', 'A', [], 200);
+      await page.getByRole('button', {name: '重新檢查連線'}).click();
+      await expect(lineCard).toContainText('已連接');
+      assert.ok(await lineCard.evaluate((card) => card.scrollWidth <= card.clientWidth), 'LINE card overflow at ' + width + 'px');
+      await lineCard.getByRole('button', {name: '解除 LINE 連線'}).click();
+      await expect(lineCard).toContainText('尚未設定');
+      await context.close();
+    }
+    console.log('LINE and Gmail Settings Chromium scenario passed at 390px and 1280px');
+  } finally {
+    await browser.close();
+  }
+  console.log('LINE Workspace signed receipt, retry, deduplication, case import, isolation and disconnect passed');
+}

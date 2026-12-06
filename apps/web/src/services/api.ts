@@ -6,6 +6,7 @@ export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 export const authRequired = import.meta.env.VITE_AUTH_REQUIRED === 'true';
 export const privateDataAccessEnabled = import.meta.env.VITE_DATA_ACCESS_ENABLED === 'true';
 export const workspacePreviewEnabled = import.meta.env.VITE_WORKSPACE_PREVIEW_ENABLED === 'true';
+export const lineWorkspaceEnabled = import.meta.env.VITE_LINE_WORKSPACE_ENABLED === 'true';
 export const gmailWorkspaceEnabled = import.meta.env.VITE_GMAIL_WORKSPACE_ENABLED === 'true';
 export const usesSyntheticWorkspace = isDemoMode || workspacePreviewEnabled;
 export const authExpiredEvent = 'casebee:auth-expired';
@@ -322,7 +323,14 @@ export function getLineStatus() {
 }
 
 export function connectLine(input: {channelId: string; channelSecret: string; accessToken: string}) {
-  return post<{id: string; channelId: string; botUserId: string}>('/api/integrations/line/connections', input);
+  return post<{id: string; channelId: string}>('/api/integrations/line/connections', input, async (response) => {
+    const payload = await response.json().catch(() => null);
+    return new Error(typeof payload?.error?.message === 'string' ? payload.error.message : 'LINE_CONNECTION_UNAVAILABLE');
+  });
+}
+
+export function disconnectLine() {
+  return post<{ok: boolean}>('/api/integrations/line/disconnect', {});
 }
 
 async function readGmailSyncError(response: Response) {

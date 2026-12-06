@@ -344,6 +344,7 @@ a { color: inherit; text-decoration: none; }
 .platform-actions .ui-button--primary { border-color: #206447; background: #206447; }
 .line-connection-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .line-connection-form label { display: grid; gap: 6px; min-width: 0; font-size: var(--type-body); font-weight: var(--weight-medium); }
+.line-webhook-url { overflow-wrap: anywhere; }
 .line-connection-form__hint, .line-connection-form .platform-actions { grid-column: 1 / -1; }
 .line-connection-form input { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text-primary); text-align: start; }
 .line-connection-form input::placeholder { color: #686b61; font: inherit; opacity: 1; }

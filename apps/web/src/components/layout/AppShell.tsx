@@ -1,6 +1,6 @@
 import type {ReactNode} from 'react';
 import casebeeLogo from '../../assets/casebee.png';
-import {gmailWorkspaceEnabled, isDemoMode, workspacePreviewEnabled} from '../../services/api';
+import {gmailWorkspaceEnabled, lineWorkspaceEnabled, isDemoMode, workspacePreviewEnabled} from '../../services/api';
 
 export type PageId = 'dashboard' | 'kanban' | 'customers' | 'messages' | 'settings';
 
@@ -49,7 +49,7 @@ export function AppShell({activePage, children, onNavigate}: AppShellProps) {
               {platformConnections.map((item) => (
                 <div key={item.label} className="app-shell__platform-row">
                   <span>{item.label}</span>
-                  {!(gmailWorkspaceEnabled && item.label === 'Gmail') && (activePage !== 'settings' || item.label === 'Instagram') ?
+                  {!(gmailWorkspaceEnabled && item.label === 'Gmail') && !(lineWorkspaceEnabled && item.label === 'LINE') && (activePage !== 'settings' || item.label === 'Instagram') ?
                     <span className="app-shell__platform-status">{(workspacePreviewEnabled && item.label !== 'Instagram') || (gmailWorkspaceEnabled && item.label === 'LINE') ? '停用' : item.status}</span> : null}
                 </div>
               ))}
@@ -58,7 +58,7 @@ export function AppShell({activePage, children, onNavigate}: AppShellProps) {
         </aside>
 
         <main className="app-shell__main">
-          {gmailWorkspaceEnabled ? <div className="demo-banner" role="status">私人工作區 · Gmail 同步的真實資料會儲存在此工作區。</div> : null}
+          {gmailWorkspaceEnabled ? <div className="demo-banner" role="status">私人工作區 · {lineWorkspaceEnabled ? 'Gmail 與 LINE 匯入' : 'Gmail 同步'}的真實資料會儲存在此工作區。</div> : null}
           {workspacePreviewEnabled ? <div className="demo-banner" role="status">
             登入體驗 · 合成示範資料。畫面中的 Gmail／LINE 訊息為示意，平台連線已停用。操作只保留在此分頁，請勿輸入私人資料。
           </div> : null}

@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {normalizeDeliverables} from '@casebee/shared';
 import type {CreateRagExampleInput, MessageEvent, Platform, ReplyStatus} from '@casebee/shared';
 import './config/env.js';
-import {assertGmailOAuthStateSecurity, assertWorkspaceSecurity, checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity, runWorkspaceTransaction} from './db/pool.js';
+import {assertGmailOAuthStateSecurity, assertLineWorkspaceSecurity, assertWorkspaceSecurity, checkDatabase, hasPlatformSecurity, hasWorkspaceSecurity, runWorkspaceTransaction} from './db/pool.js';
 import {resolveAlert} from './repositories/alertsRepository.js';
 import {findAllCases, findCaseById, findCaseDetailById, markCaseAsNonCase, restoreNonCaseCase, updateCaseFields} from './repositories/casesRepository.js';
 import {findCustomerDetailById, findCustomerSummaries} from './repositories/customersRepository.js';
@@ -22,7 +22,7 @@ import {startGmailPollingScheduler} from './services/gmailPollingScheduler.js';
 import {importMessage} from './services/messageImportService.js';
 import {reanalyzeMessage} from './services/messageReanalysisService.js';
 import {getRuleScheduleStatus, runReplyOverdueRules} from './services/ruleEngine.js';
-import {acceptLineWebhook, acceptWorkspaceLineWebhook, getLineStatus, LineWebhookError, processPendingLineEvents, registerLineConnection, startLinePollingScheduler} from './services/lineService.js';
+import {acceptLineWebhook, acceptWorkspaceLineWebhook, disconnectLineConnection, getLineStatus, LineWebhookError, processPendingLineEvents, registerLineConnection, startLinePollingScheduler} from './services/lineService.js';
 import {crossPlatformLinkRoutes} from './crossPlatformLinkRoutes.js';
 import {authenticateLinkingOperator, LinkingError, sessionLinkingOperator} from './services/linkingAuthorization.js';
 import {linkedReviewContextId, resolveLinkedReview} from './services/crossPlatformLinkingService.js';
@@ -34,6 +34,7 @@ import {bindWorkspaceRequest} from './db/workspaceTransaction.js';
 const app = express();
 const port = Number(process.env.API_PORT ?? process.env.PORT ?? 4000);
 const serveWeb = process.env.CASEBEE_SERVE_WEB === 'true';
+const lineWorkspaceEnabled = process.env.CASEBEE_LINE_WORKSPACE_ENABLED === 'true';
 const lineEnabled = !loginOnly && (process.env.CASEBEE_LINE_ENABLED === 'true' ||
   (!serveWeb && process.env.CASEBEE_LINE_ENABLED !== 'false'));
 const webDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
@@ -75,6 +76,15 @@ if (gmailWorkspaceEnabled && (!loginOnly || !serveWeb || process.env.CASEBEE_DAT
   process.env.GOOGLE_REDIRECT_URI !== `${process.env.CASEBEE_WEB_ORIGIN}/api/integrations/gmail/callback`)) {
   throw new Error('Gmail Workspace requires Login-only security, rule extraction, separate Gmail OAuth, token encryption, and disabled background integrations');
 }
+if (lineWorkspaceEnabled && (!gmailWorkspaceEnabled || process.env.LINE_WORKER_ENABLED !== 'false')) {
+  throw new Error('LINE Workspace requires the hosted Gmail Workspace configuration with LINE background processing disabled');
+}
+
+function isLineWorkspaceRoute(method: string, path: string) {
+  return (method === 'GET' && path === '/integrations/line/status')
+    || (method === 'POST' && ['/integrations/line/connections', '/integrations/line/disconnect'].includes(path));
+}
+
 const platforms: Platform[] = ['LINE', 'Gmail', 'Instagram', 'Manual'];
 const replyStatuses: ReplyStatus[] = ['pending_reply', 'replied', 'no_reply_needed'];
 
@@ -96,9 +106,9 @@ function isCreateRagExampleInput(payload: Partial<CreateRagExampleInput>): paylo
 
 app.use(cors({origin: process.env.FRONTEND_URL ?? 'http://localhost:5173', credentials: true}));
 // LINE signs the exact bytes. This route must precede the general JSON parser.
-app.post('/api/webhooks/line', express.raw({type: 'application/json', limit: '1mb'}), async (request, response) => {
+app.post('/api/webhooks/line', express.raw({type: 'application/json', limit: '1mb', inflate: false}), async (request, response) => {
   try {
-    if (!lineEnabled || (authRequired() && (!privateDataAccessEnabled() || !(await hasWorkspaceSecurity()) || !(await hasPlatformSecurity())))) {
+    if (!lineWorkspaceEnabled && (!lineEnabled || (authRequired() && (!privateDataAccessEnabled() || !(await hasWorkspaceSecurity()) || !(await hasPlatformSecurity()))))) {
       response.status(503).json({error: {message: 'LINE webhook is not enabled'}});
       return;
     }
@@ -223,7 +233,10 @@ app.get('/api/health', async (_request, response) => {
 // Existing isolated acceptance runs keep their explicit test-mode compatibility until P0-2.
 app.use('/api', (request, response, next) => authRequired() ? requireSession(request, response, next) : next());
 app.use('/api', async (request, response, next) => {
-  if (authRequired() && (gmailWorkspaceEnabled ? !isGmailWorkspaceRoute(request.method, request.path) : !privateDataAccessEnabled())) {
+  const workspaceRouteAllowed = gmailWorkspaceEnabled
+    ? isGmailWorkspaceRoute(request.method, request.path) || (lineWorkspaceEnabled && isLineWorkspaceRoute(request.method, request.path))
+    : privateDataAccessEnabled();
+  if (authRequired() && !workspaceRouteAllowed) {
     response.status(503).json({error: {message: 'Private workspace data access is not enabled yet'}});
     return;
   }
@@ -234,8 +247,9 @@ app.use('/api', async (request, response, next) => {
   next();
 });
 app.use('/api', (request, response, next) => {
-  // Gmail writes commit before returning success to the browser.
-  const routeCommitsBeforeResponse = gmailWorkspaceEnabled && request.path.startsWith('/integrations/gmail/');
+  // These connection handlers commit their own transactions before responding.
+  const routeCommitsBeforeResponse = (gmailWorkspaceEnabled && request.path.startsWith('/integrations/gmail/'))
+    || isLineWorkspaceRoute(request.method, request.path);
   if (authRequired() && request.auth && !routeCommitsBeforeResponse) bindWorkspaceRequest(request.auth.workspaceId, response, next);
   else next();
 });
@@ -250,21 +264,39 @@ app.use('/api/integrations', async (_request, response, next) => {
 });
 
 app.get('/api/integrations/line/status', async (request, response) => {
-  try {response.json({data: await getLineStatus(request.auth?.workspaceId)});}
-  catch {response.status(503).json({error: {message: 'LINE_STATUS_UNAVAILABLE'}});}
+  try {
+    const workspaceId = request.auth?.workspaceId;
+    response.json({data: workspaceId
+      ? await runWorkspaceTransaction(workspaceId, () => getLineStatus(workspaceId))
+      : await getLineStatus()});
+  } catch {response.status(503).json({error: {message: 'LINE_STATUS_UNAVAILABLE'}});}
 });
 
 app.post('/api/integrations/line/connections', async (request, response) => {
-  if (!lineEnabled) {response.status(503).json({error: {message: 'LINE connections are not enabled'}}); return;}
+  if (!lineWorkspaceEnabled && !lineEnabled) {response.status(503).json({error: {message: 'LINE connections are not enabled'}}); return;}
   if (!request.auth) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
-  const body = request.body as {channelId?: unknown; channelSecret?: unknown; accessToken?: unknown};
-  if (typeof body.channelId !== 'string' || typeof body.channelSecret !== 'string' || typeof body.accessToken !== 'string' || !body.channelId.trim() || !body.channelSecret.trim() || !body.accessToken.trim()) {
-    response.status(400).json({error: {message: 'channelId, channelSecret and accessToken are required'}}); return;
+  const {channelId, channelSecret, accessToken} = request.body ?? {};
+  if (typeof channelId !== 'string' || !/^\d{1,32}$/.test(channelId.trim()) ||
+    typeof channelSecret !== 'string' || !/^[!-~]{1,256}$/.test(channelSecret.trim()) ||
+    typeof accessToken !== 'string' || !/^[!-~]{1,4096}$/.test(accessToken.trim())) {
+    response.status(400).json({error: {message: 'LINE_INVALID_CREDENTIALS'}}); return;
   }
   try {
-    const connection = await registerLineConnection({workspaceId: request.auth.workspaceId, channelId: body.channelId.trim(), channelSecret: body.channelSecret.trim(), accessToken: body.accessToken.trim()});
+    const connection = await registerLineConnection({workspaceId: request.auth.workspaceId, channelId: channelId.trim(), channelSecret: channelSecret.trim(), accessToken: accessToken.trim()});
     response.status(201).json({data: connection});
-  } catch {response.status(400).json({error: {message: 'LINE channel credentials could not be verified'}});}
+  } catch (error) {
+    response.status(error instanceof LineWebhookError ? error.statusCode : 503)
+      .json({error: {message: error instanceof LineWebhookError ? error.code : 'LINE_CONNECTION_UNAVAILABLE'}});
+  }
+});
+
+app.post('/api/integrations/line/disconnect', async (request, response) => {
+  if (!lineWorkspaceEnabled && !lineEnabled) {response.status(503).json({error: {message: 'LINE connections are not enabled'}}); return;}
+  if (!request.auth) {response.status(401).json({error: {message: 'Authentication required'}}); return;}
+  try {
+    await disconnectLineConnection(request.auth.workspaceId);
+    response.json({data: {ok: true}});
+  } catch {response.status(503).json({error: {message: 'LINE_DISCONNECT_UNAVAILABLE'}});}
 });
 
 app.get('/api/cases', async (_request, response) => {
@@ -815,6 +847,7 @@ if (serveWeb) {
 
 if (loginOnly) await assertWorkspaceSecurity();
 if (gmailWorkspaceEnabled) await assertGmailOAuthStateSecurity();
+if (lineWorkspaceEnabled) await assertLineWorkspaceSecurity();
 
 app.listen(port, () => {
   console.log(`Casebee API listening on http://localhost:${port}`);

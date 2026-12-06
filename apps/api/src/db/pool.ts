@@ -200,6 +200,20 @@ export async function assertGmailOAuthStateSecurity() {
   if (result?.status !== 'ready') throw new Error('Gmail Workspace requires OAuth state RLS and the Gmail sync cursor from Migration 012');
 }
 
+export async function assertLineWorkspaceSecurity() {
+  const {rows: [result]} = await pool.query<{ready: boolean}>(`
+    SELECT has_function_privilege(to_regprocedure('public.lookup_line_webhook_route(text)'), 'EXECUTE')
+      AND has_function_privilege(to_regprocedure('public.update_line_webhook_route(text,text,text)'), 'EXECUTE')
+      AND has_table_privilege('public.line_webhook_events', 'SELECT')
+      AND has_table_privilege('public.line_webhook_events', 'INSERT')
+      AND has_table_privilege('public.line_webhook_events', 'UPDATE')
+      AND NOT has_table_privilege('public.line_webhook_events', 'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      AND has_sequence_privilege('public.line_webhook_events_id_seq', 'USAGE')
+      AND NOT has_table_privilege('public.integration_connection_routes', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS ready
+  `);
+  if (result?.ready !== true) throw new Error('LINE Workspace requires Migration 013 and scoped webhook privileges');
+}
+
 let platformSecurityCheck: Promise<boolean> | null = null;
 export function hasPlatformSecurity() {
   platformSecurityCheck ??= pool.query(`
